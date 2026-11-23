@@ -4,6 +4,8 @@
  * or (at your option) any later version.
  */
 
+#include "RaidDiag.h"
+#include <unordered_map>
 #include "GenericSpellActions.h"
 #include "ICCActions.h"
 #include "ICCScripts.h"
@@ -325,6 +327,30 @@ bool IccRotfaceGroupPositionAction::Execute(Event /*event*/)
 
     bool const hasOozeFlood = botAI->HasAura("Ooze Flood", bot);
     Unit* smallOoze = AI_VALUE2(Unit*, "find target", "little ooze");
+
+    // Who stands in the floods, and why (0/5 at ilvl 245, Ooze Flood the top killer). Throttled to 3 s per bot.
+    if (hasOozeFlood && RaidDiagEnabled())
+    {
+        static std::unordered_map<uint64, uint32> lastFloodTrace;
+        uint32& last = lastFloodTrace[bot->GetGUID().GetRawValue()];
+        if (getMSTimeDiff(last, getMSTime()) > 3000)
+        {
+            last = getMSTime();
+            Unit* chaser = nullptr;
+            for (auto const& guid : npcs)
+                if (Unit* u = botAI->GetUnit(guid))
+                    if (u->IsAlive() && u->GetVictim() == bot &&
+                        (u->GetEntry() == NPC_SMALL_OOZE || u->GetEntry() == NPC_BIG_OOZE))
+                        chaser = u;
+            RAID_DIAG("playerbots", "[RAID_DIAG] Rotface flood: {} ({}) hp {}% at {:.1f} {:.1f}, {:.1f} yd from center, "
+                      "{:.1f} yd from boss, chased by {}, infected {}",
+                      bot->GetName(), botAI->IsTank(bot) ? "tank" : (botAI->IsHeal(bot) ? "heal" : (botAI->IsRanged(bot) ? "ranged" : "melee")),
+                      static_cast<uint32>(bot->GetHealthPct()), bot->GetPositionX(), bot->GetPositionY(),
+                      bot->GetExactDist2d(ICC_ROTFACE_CENTER_POSITION), bot->GetExactDist2d(boss),
+                      chaser ? chaser->GetName() : std::string("none"),
+                      botAI->HasAura("Mutated Infection", bot) ? 1 : 0);
+        }
+    }
 
     if (!botAI->IsTank(bot) && HandlePuddleAvoidance(boss))
         return true;
