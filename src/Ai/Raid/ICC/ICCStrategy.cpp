@@ -98,6 +98,10 @@ void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("icc bpc main tank",
         { NextAction("icc bpc main tank", ACTION_RAID + 3) }));
 
+    // DPS on the prince holding Invocation of Blood (the others take no damage), ICCBpcDps.h.
+    triggers.push_back(new TriggerNode("icc bpc dps empowered",
+        { NextAction("icc bpc dps empowered", ACTION_RAID + 2) }));
+
     triggers.push_back(new TriggerNode("icc bpc empowered vortex",
         { NextAction("icc bpc empowered vortex", ACTION_RAID + 4) }));
 

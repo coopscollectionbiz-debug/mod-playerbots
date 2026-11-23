@@ -1586,7 +1586,23 @@ bool IllidariCouncilMageTankPositionZerevorAction::Execute(Event /*event*/)
 
     if (zerevor->GetVictim() == bot)
     {
-        Position const& position = ZEREVOR_TANK_POSITION;
+        // Zerevor is a caster: once his mage is within spell range he stops following, and in the trace he stayed
+        // ~22 yd short of his spot, close enough that his Blizzard reached the raid (Blizzard 11-18 per wipe,
+        // tp-20261123-095030-1). The mage stands 20 yd past the spot on the side away from Zerevor, so he follows
+        // into the corner; the plain spot is the fallback when that point is off the floor or out of sight.
+        Position position = ZEREVOR_TANK_POSITION;
+        float const zx = zerevor->GetPositionX() - position.GetPositionX(), zy = zerevor->GetPositionY() - position.GetPositionY();
+        float const zd = std::sqrt(zx * zx + zy * zy);
+        if (zd > 6.0f)
+        {
+            float const px = position.GetPositionX() - zx / zd * 20.0f, py = position.GetPositionY() - zy / zd * 20.0f;
+            float const pz = bot->GetMap()->GetHeight(bot->GetPhaseMask(), px, py, position.GetPositionZ() + 3.0f);
+            if (pz > INVALID_HEIGHT && std::fabs(pz - position.GetPositionZ()) < 3.0f &&
+                bot->GetMap()->isInLineOfSight(position.GetPositionX(), position.GetPositionY(), position.GetPositionZ() + 2.0f,
+                                               px, py, pz + 2.0f, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+                                               VMAP::ModelIgnoreFlags::Nothing))
+                position.Relocate(px, py, pz);
+        }
         const float distToPosition = bot->GetExactDist2d(position.GetPositionX(),
                                                          position.GetPositionY());
         if (distToPosition > 2.0f)
