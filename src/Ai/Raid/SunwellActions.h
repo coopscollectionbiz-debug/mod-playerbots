@@ -18,6 +18,7 @@
 #include <list>
 
 #include "Action.h"
+#include "Creature.h"
 #include "GameObject.h"
 #include "Group.h"
 #include "MovementActions.h"
@@ -185,6 +186,54 @@ public:
     }
 };
 
+// Sunwell Brutallus (24882): Stomp (45185) cuts his target's armor and Meteor Slash (45150) stacks fire damage taken on
+// everyone in front; one tank holding him through it died (Brutallus melee 16-18 per wipe, 11-22). Tank swap: a tank
+// without Stomp taunts him whenever his target is another tank carrying Stomp.
+namespace SunwellBrutallus
+{
+    constexpr uint32 kBrutallus = 24882;
+    constexpr uint32 SPELL_STOMP = 45185;
+
+    inline Creature* Boss(Player* bot)
+    {
+        Creature* b = bot->FindNearestCreature(kBrutallus, 60.0f, true);
+        return b && b->IsInCombat() ? b : nullptr;
+    }
+}
+
+class BrutallusTankSwapTrigger : public Trigger
+{
+public:
+    BrutallusTankSwapTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brutallus tank swap") {}
+    bool IsActive() override
+    {
+        if (!botAI->IsTank(bot) || bot->HasAura(SunwellBrutallus::SPELL_STOMP))
+            return false;
+        Creature* boss = SunwellBrutallus::Boss(bot);
+        if (!boss)
+            return false;
+        Unit* victim = boss->GetVictim();
+        return victim && victim != bot && victim->IsPlayer() && botAI->IsTank(victim->ToPlayer()) &&
+               victim->HasAura(SunwellBrutallus::SPELL_STOMP);
+    }
+};
+
+class BrutallusTauntAction : public Action
+{
+public:
+    BrutallusTauntAction(PlayerbotAI* botAI) : Action(botAI, "brutallus taunt") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* boss = SunwellBrutallus::Boss(bot);
+        if (!boss)
+            return false;
+        for (char const* spell : { "taunt", "growl", "hand of reckoning", "dark command" })
+            if (botAI->CanCastSpell(spell, boss) && botAI->CastSpell(spell, boss))
+                return true;
+        return false;
+    }
+};
+
 class RaidSunwellTriggerContext : public NamedObjectContext<Trigger>
 {
 public:
@@ -192,11 +241,13 @@ public:
     {
         creators["eredar blaze"] = &RaidSunwellTriggerContext::blaze;
         creators["eredar conflagration spread"] = &RaidSunwellTriggerContext::spread;
+        creators["brutallus tank swap"] = &RaidSunwellTriggerContext::brutallus_swap;
     }
 
 private:
     static Trigger* blaze(PlayerbotAI* ai) { return new EredarBlazeTrigger(ai); }
     static Trigger* spread(PlayerbotAI* ai) { return new EredarConflagrationSpreadTrigger(ai); }
+    static Trigger* brutallus_swap(PlayerbotAI* ai) { return new BrutallusTankSwapTrigger(ai); }
 };
 
 class RaidSunwellActionContext : public NamedObjectContext<Action>
@@ -206,11 +257,13 @@ public:
     {
         creators["eredar move out of blaze"] = &RaidSunwellActionContext::blaze;
         creators["eredar conflagration spread"] = &RaidSunwellActionContext::spread;
+        creators["brutallus taunt"] = &RaidSunwellActionContext::brutallus_taunt;
     }
 
 private:
     static Action* blaze(PlayerbotAI* ai) { return new EredarMoveOutOfBlazeAction(ai); }
     static Action* spread(PlayerbotAI* ai) { return new EredarConflagrationSpreadAction(ai); }
+    static Action* brutallus_taunt(PlayerbotAI* ai) { return new BrutallusTauntAction(ai); }
 };
 
 #endif

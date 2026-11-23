@@ -26,6 +26,8 @@ public:
             new TriggerNode("eredar blaze", { NextAction("eredar move out of blaze", ACTION_RAID + 3) }));
         triggers.push_back(
             new TriggerNode("eredar conflagration spread", { NextAction("eredar conflagration spread", ACTION_RAID + 2) }));
+        // Brutallus: tank swap on Stomp (SunwellActions.h).
+        triggers.push_back(new TriggerNode("brutallus tank swap", { NextAction("brutallus taunt", ACTION_EMERGENCY + 2) }));
     }
 };
 
