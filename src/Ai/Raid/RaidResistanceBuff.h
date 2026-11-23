@@ -55,6 +55,10 @@ namespace RaidResistanceBuff
         // Sunwell Eredar Twins: Grand Warlock Alythess's Pyrogenics/Blaze/Conflagration fire killed the raid
         // (11-21 ledger). User-approved 11-22. Hosted by the header-only "sunwell" strategy (SunwellStrategy.h).
         {580, 25166, SPELL_FIRE, false},
+        // Black Temple Illidan: Shadow Blast (41078) killed the warlock tanks first (two or three 6-10k blasts) and then
+        // the healers (tp-20261123-021943-1). Real warlock tanks wear shadow-resistance gear; bots have none.
+        // TBC BRANCH EXPERIMENT (tbc/raid-work): needs the user's approval before it ships.
+        {564, 22917, SPELL_SHADOW, false},
     };
 
     inline uint32 WantedSpell(Player* bot, PlayerbotAI* botAI)
