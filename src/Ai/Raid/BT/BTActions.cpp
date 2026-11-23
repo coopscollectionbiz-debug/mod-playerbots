@@ -2662,8 +2662,18 @@ bool IllidanStormrageDisperseRangedAction::SpreadInCircleInDemonPhase(
                 arcStart + allowedArc * static_cast<float>(botIndex) /
                 static_cast<float>(count - 1));
 
-    const float targetX = illidan->GetPositionX() + radius * std::cos(angle);
-    const float targetY = illidan->GetPositionY() + radius * std::sin(angle);
+    // Shadow Blast (41078) lands on Illidan's target, the warlock tank, and hits 20 yd around it: ranged on the 25 yd
+    // ring on the warlock's side died there (death positions, tr-20261122-170351-1, wipe 12%). Push the spot out along
+    // its spoke until it is 23 yd from the warlock tank.
+    float spotRadius = radius;
+    float targetX = illidan->GetPositionX() + spotRadius * std::cos(angle);
+    float targetY = illidan->GetPositionY() + spotRadius * std::sin(angle);
+    while (spotRadius < 40.0f && warlockTank->GetExactDist2d(targetX, targetY) < 23.0f)
+    {
+        spotRadius += 1.5f;
+        targetX = illidan->GetPositionX() + spotRadius * std::cos(angle);
+        targetY = illidan->GetPositionY() + spotRadius * std::sin(angle);
+    }
 
     if (bot->GetExactDist2d(targetX, targetY) > 1.0f)
     {
