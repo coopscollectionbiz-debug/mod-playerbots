@@ -1776,6 +1776,18 @@ bool IllidariCouncilAssignDpsTargetsAction::Execute(Event /*event*/)
         if (AI_VALUE(Unit*, "current target") != darkshadow)
             return Attack(darkshadow);
     }
+    // Veras vanished: Malande before Gathios. The council shares one health pool, so the target only decides who
+    // gets threat, and the whole raid falling back onto Gathios pulled him off his tank (11-23 trace: the kill kept
+    // Gathios on his tank throughout; the wipes saw him on a hunter, a rogue and other DPS).
+    else if (!(zerevor && zerevor->GetExactDist2d(malande) < 15.0f) &&
+             !malande->HasAura(static_cast<uint32>(BlackTempleSpells::SPELL_BLESSING_OF_PROTECTION)) &&
+             !malande->HasAura(static_cast<uint32>(BlackTempleSpells::SPELL_BLESSING_OF_SPELL_WARDING)))
+    {
+        SetRtiTarget(botAI, "star");
+
+        if (AI_VALUE(Unit*, "current target") != malande)
+            return Attack(malande);
+    }
     else if (Unit* gathios = AI_VALUE2(Unit*, "find target", "gathios the shatterer"))
     {
         SetRtiTarget(botAI, "square");
