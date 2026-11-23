@@ -466,6 +466,18 @@ float IllidanStormrageControlTankActionsMultiplier::GetValue(Action* action)
     if (dynamic_cast<TankFaceAction*>(action))
         return 0.0f;
 
+    // Demon Form: Shadow Blast hits 20 yd around Illidan's target. A tank taunting him put it on the tank group beside
+    // the warlock tank (3 tanks + the warlock dead to Shadow Blast, tr-20261122-230646-1). Only the warlock tank holds him.
+    if (GetIllidanPhase(illidan) == 4 && GetIllidanWarlockTank(bot) != bot)
+    {
+        static char const* const kTaunts[] = { "taunt", "growl", "hand of reckoning", "righteous defense", "dark command",
+                                               "challenging roar", "challenging shout", "mocking blow" };
+        std::string const& name = action->getName();
+        for (char const* t : kTaunts)
+            if (name == t)
+                return 0.0f;
+    }
+
     if (GetIllidanPhase(illidan) != 2)
         return 1.0f;
 
