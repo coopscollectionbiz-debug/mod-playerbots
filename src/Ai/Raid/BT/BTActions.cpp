@@ -5,6 +5,10 @@
  */
 
 #include "BTActions.h"
+#include "Ai/Raid/RaidDiag.h"
+#include "Spell.h"
+#include <mutex>
+#include <unordered_map>
 #include "BTHelpers.h"
 #include "CreatureAI.h"
 #include "EncounterHelpers.h"
@@ -1648,8 +1652,37 @@ bool IllidariCouncilPositionMageTankHealerAction::Execute(Event /*event*/)
     return false;
 }
 
+// Council trace (AiPlayerbot.RaidDiagnostics): every 2 s per instance, Zerevor's target and distance from his tank spot,
+// and Gathios's target. Blizzard (41482, 10 yd) killed 11-14 per wipe on the first runs with the pull objective.
+static void IllidariCouncilTrace(Player* bot, PlayerbotAI* botAI)
+{
+    if (!RaidDiagEnabled())
+        return;
+    static std::mutex m;
+    static std::unordered_map<uint32, uint32> last;
+    uint32 const now = getMSTime();
+    {
+        std::lock_guard<std::mutex> lock(m);
+        uint32& l = last[bot->GetInstanceId()];
+        if (l && getMSTimeDiff(l, now) < 2000)
+            return;
+        l = now;
+    }
+    Unit* zerevor = botAI->GetAiObjectContext()->GetValue<Unit*>("find target", "high nethermancer zerevor")->Get();
+    Unit* gathios = botAI->GetAiObjectContext()->GetValue<Unit*>("find target", "gathios the shatterer")->Get();
+    Unit* zv = zerevor ? zerevor->GetVictim() : nullptr;
+    Unit* gv = gathios ? gathios->GetVictim() : nullptr;
+    RAID_DIAG("playerbots", "[BT Council] instance {} | Zerevor {:.0f}% on {} ({}), {:.1f} yd from his tank spot, casting {} | Gathios on {}",
+              bot->GetInstanceId(), zerevor ? zerevor->GetHealthPct() : 0.0f, zv ? zv->GetName() : "none",
+              zv && zv->IsPlayer() ? (zv->ToPlayer()->getClass() == CLASS_MAGE ? "mage" : "not mage") : "-",
+              zerevor ? zerevor->GetExactDist2d(ZEREVOR_TANK_POSITION.GetPositionX(), ZEREVOR_TANK_POSITION.GetPositionY()) : -1.0f,
+              zerevor && zerevor->GetCurrentSpell(CURRENT_GENERIC_SPELL) ? zerevor->GetCurrentSpell(CURRENT_GENERIC_SPELL)->m_spellInfo->Id : 0u,
+              gv ? gv->GetName() : "none");
+}
+
 bool IllidariCouncilDisperseRangedAction::Execute(Event /*event*/)
 {
+    IllidariCouncilTrace(bot, botAI);
     constexpr float safeDistance = 4.0f;
     constexpr uint32 minInterval = 1000;
     if (Player* nearestPlayer = GetNearestPlayerInRadius(bot, safeDistance))
