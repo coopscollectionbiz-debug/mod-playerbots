@@ -244,6 +244,77 @@ public:
     }
 };
 
+// Brutallus Burn (46394, 60 s): its periodic trigger 45151 burns everyone within 2 yd of the carrier, and the stacked
+// raid passed it on until the run ended (11-23: "no lethal hit" 12-18 deaths per Brutallus run, the dot ticks). A
+// non-tank carrying Burn with anybody within 3.5 yd steps 6 yd away from them, staying in reach of the boss.
+namespace SunwellBrutallus
+{
+    constexpr uint32 SPELL_BURN_DAMAGE = 46394;
+    constexpr float BURN_CLEAR = 3.5f;
+    constexpr float BURN_STEP = 6.0f;
+
+    inline bool NeighbourCentre(Player* bot, float radius, float& cx, float& cy)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        float sx = 0.0f, sy = 0.0f;
+        uint32 n = 0;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* m = ref->GetSource();
+            if (!m || m == bot || !m->IsAlive() || m->GetMapId() != bot->GetMapId() || bot->GetDistance2d(m) >= radius)
+                continue;
+            sx += m->GetPositionX();
+            sy += m->GetPositionY();
+            ++n;
+        }
+        if (!n)
+            return false;
+        cx = sx / n;
+        cy = sy / n;
+        return true;
+    }
+}
+
+class BrutallusBurnTrigger : public Trigger
+{
+public:
+    BrutallusBurnTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brutallus burn") {}
+    bool IsActive() override
+    {
+        float cx, cy;
+        return !botAI->IsTank(bot) && bot->HasAura(SunwellBrutallus::SPELL_BURN_DAMAGE) && SunwellBrutallus::Boss(bot) &&
+               SunwellBrutallus::NeighbourCentre(bot, SunwellBrutallus::BURN_CLEAR, cx, cy);
+    }
+};
+
+class BrutallusBurnSpreadAction : public MovementAction
+{
+public:
+    BrutallusBurnSpreadAction(PlayerbotAI* botAI) : MovementAction(botAI, "brutallus burn spread") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* boss = SunwellBrutallus::Boss(bot);
+        float cx, cy;
+        if (!boss || !SunwellBrutallus::NeighbourCentre(bot, SunwellBrutallus::BURN_CLEAR, cx, cy))
+            return false;
+        float base = std::atan2(bot->GetPositionY() - cy, bot->GetPositionX() - cx);
+        if (bot->GetDistance2d(cx, cy) < 0.5f)
+            base = frand(0.0f, 2.0f * float(M_PI));
+        for (float const turn : {0.0f, 0.8f, -0.8f, 1.6f, -1.6f, 2.4f, -2.4f})
+        {
+            float const x = bot->GetPositionX() + std::cos(base + turn) * SunwellBrutallus::BURN_STEP;
+            float const y = bot->GetPositionY() + std::sin(base + turn) * SunwellBrutallus::BURN_STEP;
+            if (boss->GetDistance2d(x, y) > 30.0f || !bot->IsWithinLOS(x, y, bot->GetPositionZ()))
+                continue;
+            return MoveTo(bot->GetMapId(), x, y, bot->GetPositionZ(), false, false, false, false,
+                          MovementPriority::MOVEMENT_COMBAT);
+        }
+        return false;
+    }
+};
+
 class RaidSunwellTriggerContext : public NamedObjectContext<Trigger>
 {
 public:
@@ -252,12 +323,14 @@ public:
         creators["eredar blaze"] = &RaidSunwellTriggerContext::blaze;
         creators["eredar conflagration spread"] = &RaidSunwellTriggerContext::spread;
         creators["brutallus tank swap"] = &RaidSunwellTriggerContext::brutallus_swap;
+        creators["brutallus burn"] = &RaidSunwellTriggerContext::brutallus_burn;
     }
 
 private:
     static Trigger* blaze(PlayerbotAI* ai) { return new EredarBlazeTrigger(ai); }
     static Trigger* spread(PlayerbotAI* ai) { return new EredarConflagrationSpreadTrigger(ai); }
     static Trigger* brutallus_swap(PlayerbotAI* ai) { return new BrutallusTankSwapTrigger(ai); }
+    static Trigger* brutallus_burn(PlayerbotAI* ai) { return new BrutallusBurnTrigger(ai); }
 };
 
 class RaidSunwellActionContext : public NamedObjectContext<Action>
@@ -268,12 +341,14 @@ public:
         creators["eredar move out of blaze"] = &RaidSunwellActionContext::blaze;
         creators["eredar conflagration spread"] = &RaidSunwellActionContext::spread;
         creators["brutallus taunt"] = &RaidSunwellActionContext::brutallus_taunt;
+        creators["brutallus burn spread"] = &RaidSunwellActionContext::brutallus_burn;
     }
 
 private:
     static Action* blaze(PlayerbotAI* ai) { return new EredarMoveOutOfBlazeAction(ai); }
     static Action* spread(PlayerbotAI* ai) { return new EredarConflagrationSpreadAction(ai); }
     static Action* brutallus_taunt(PlayerbotAI* ai) { return new BrutallusTauntAction(ai); }
+    static Action* brutallus_burn(PlayerbotAI* ai) { return new BrutallusBurnSpreadAction(ai); }
 };
 
 #endif

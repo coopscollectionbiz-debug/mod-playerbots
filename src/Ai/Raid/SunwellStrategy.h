@@ -28,6 +28,8 @@ public:
             new TriggerNode("eredar conflagration spread", { NextAction("eredar conflagration spread", ACTION_RAID + 2) }));
         // Brutallus: tank swap on Stomp (SunwellActions.h).
         triggers.push_back(new TriggerNode("brutallus tank swap", { NextAction("brutallus taunt", ACTION_EMERGENCY + 2) }));
+        // Brutallus: a Burn carrier steps away from neighbours (2 yd spread).
+        triggers.push_back(new TriggerNode("brutallus burn", { NextAction("brutallus burn spread", ACTION_RAID + 3) }));
     }
 };
 
