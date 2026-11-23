@@ -528,21 +528,6 @@ float IllidanStormrageDisableDefaultTargetingMultiplier::GetValue(Action* action
     if (phase == 4 && dynamic_cast<DpsAssistAction*>(action))
         return 0.0f;
 
-    // Demon Form threat lead: while Illidan is not on the warlock tank, nobody else attacks him (heals and adds are
-    // untouched). Shadow Blast lands on his target; it still reached the raid after transforms (8-12 per wipe,
-    // tp-20261123-011009-1).
-    if (phase == 4 && !botAI->IsHeal(bot))
-    {
-        Player* warlockTank = GetIllidanWarlockTank(bot);
-        if (warlockTank && warlockTank != bot && warlockTank->IsAlive() && illidan->GetVictim() != warlockTank &&
-            AI_VALUE(Unit*, "current target") == illidan &&
-            (dynamic_cast<CastSpellAction*>(action) || dynamic_cast<AttackAction*>(action)) &&
-            !dynamic_cast<CastHealingSpellAction*>(action))
-        {
-            return 0.0f;
-        }
-    }
-
     if (botAI->IsRangedDps(bot))
     {
         // Demon Form (phase 4): Illidan's Shadow Blast lands on his target and splashes 20 yd. He must stay on the
