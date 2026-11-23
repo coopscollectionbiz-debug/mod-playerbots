@@ -694,6 +694,12 @@ bool IllidanStormrageBotInFlameCrashTrigger::IsActive()
     for (Creature* b : blazes)
         if (b->IsAlive() && bot->GetDistance2d(b) < 9.0f)
             return true;
+    // Demon Fire (23069): Eye Blast's trail, 8 yd pulse every second (40030); 9-12 deaths per wipe on 9655198E.
+    std::list<Creature*> fires;
+    bot->GetCreatureListWithEntryInGrid(fires, static_cast<uint32>(BlackTempleNpcs::NPC_DEMON_FIRE), 15.0f);
+    for (Creature* f : fires)
+        if (f->IsAlive() && bot->GetDistance2d(f) < 9.0f)
+            return true;
     return false;
 }
 

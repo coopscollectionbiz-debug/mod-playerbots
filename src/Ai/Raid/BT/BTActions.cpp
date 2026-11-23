@@ -1937,12 +1937,17 @@ bool IllidanStormrageLeaveFlameCrashAction::Execute(Event /*event*/)
     for (Creature* b : blazes)
         if (b->IsAlive())
             hazards.emplace_back(b, 10.5f);
+    std::list<Creature*> fires;
+    bot->GetCreatureListWithEntryInGrid(fires, static_cast<uint32>(BlackTempleNpcs::NPC_DEMON_FIRE), 30.0f);
+    for (Creature* f : fires)
+        if (f->IsAlive())
+            hazards.emplace_back(f, 10.0f);
     if (hazards.empty())
         return false;
     // Nearest spot (rings 3-15 yd, 16 directions) clear of every hazard.
     float bestX = 0.0f, bestY = 0.0f;
     bool found = false;
-    for (float r = 3.0f; r <= 15.0f && !found; r += 2.0f)
+    for (float r = 3.0f; r <= 21.0f && !found; r += 2.0f)
         for (int i = 0; i < 16; ++i)
         {
             float const a = float(i) * 3.14159265f / 8.0f;
