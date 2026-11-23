@@ -151,6 +151,9 @@ void RaidBlackTempleStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         NextAction("illidari council manage dps timer", ACTION_EMERGENCY + 10) }));
 
     // Illidan Stormrage <The Betrayer>
+    // Raid-only resistance buff (RaidResistanceBuff.h): +140 shadow at Illidan (TBC branch experiment).
+    triggers.push_back(new TriggerNode("raid resistance buff", { NextAction("raid resistance buff", ACTION_RAID + 5) }));
+
     triggers.push_back(new TriggerNode("illidan stormrage tank needs aggro", {
         NextAction("illidan stormrage misdirect to tank", ACTION_RAID + 3) }));
 
