@@ -13,6 +13,8 @@
 #define PLAYERBOTS_ICCBPCDPS_H
 
 #include "AttackAction.h"
+#include "GenericSpellActions.h"
+#include "Multiplier.h"
 #include "ICCTriggers.h"
 #include "Playerbots.h"
 #include "Trigger.h"
@@ -50,6 +52,33 @@ public:
     {
         Unit* prince = IccBpcDps::EmpoweredPrince(botAI, bot);
         return prince && Attack(prince);
+    }
+};
+
+// Damage on a prince without Invocation of Blood turns into threat on the attacker (AddThreat(attacker, damage)), so
+// any hit on the wrong prince pulled Valanar/Taldaram off the main tank onto DPS (prince melee 5-15 per wipe, 0/3 with the
+// DPS switch alone, 11-23). Non-tanks don't cast or swing at a non-empowered prince at all.
+class IccBpcNoWrongPrinceMultiplier : public Multiplier
+{
+public:
+    IccBpcNoWrongPrinceMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "icc bpc no wrong prince") {}
+    float GetValue(Action* action) override
+    {
+        if (botAI->IsTank(bot) || botAI->IsHeal(bot))
+            return 1.0f;
+        if (dynamic_cast<IccBpcDpsEmpoweredAction*>(action))
+            return 1.0f;
+        if (!dynamic_cast<CastSpellAction*>(action) && !dynamic_cast<AttackAction*>(action))
+            return 1.0f;
+        if (dynamic_cast<CastHealingSpellAction*>(action))
+            return 1.0f;
+        Unit* target = AI_VALUE(Unit*, "current target");
+        if (!target)
+            return 1.0f;
+        uint32 const e = target->GetEntry();
+        if (e != NPC_PRINCE_KELESETH && e != NPC_PRINCE_VALANAR && e != NPC_PRINCE_TALDARAM)
+            return 1.0f;
+        return botAI->HasAura("Invocation of Blood", target) ? 1.0f : 0.0f;
     }
 };
 

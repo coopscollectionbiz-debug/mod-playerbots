@@ -5,6 +5,7 @@
  */
 
 #include "ICCStrategy.h"
+#include "ICCBpcDps.h"
 #include "ICCMultipliers.h"
 
 void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
@@ -195,6 +196,7 @@ void RaidIccStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
     multipliers.push_back(new IccRotfaceMultiplier(botAI));
     multipliers.push_back(new IccAddsPutricideMultiplier(botAI));
     multipliers.push_back(new IccBpcAssistMultiplier(botAI));
+    multipliers.push_back(new IccBpcNoWrongPrinceMultiplier(botAI));
     multipliers.push_back(new IccBqlMultiplier(botAI));
     multipliers.push_back(new IccValithriaDreamCloudMultiplier(botAI));
     multipliers.push_back(new IccSindragosaMultiplier(botAI));
