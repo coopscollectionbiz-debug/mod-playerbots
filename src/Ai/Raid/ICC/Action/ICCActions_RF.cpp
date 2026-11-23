@@ -53,14 +53,29 @@ bool IccRotfaceTankPositionAction::Execute(Event /*event*/)
                                     bigOoze->GetVictim()->IsPlayer() &&
                                     botAI->IsAssistTank(bigOoze->GetVictim()->ToPlayer());
 
-        if (bigOoze && bigOoze->IsAlive() && !assistTankAlive && !bigOozeHandled)
+        // Never while Rotface is on the main tank: kiting the Big Ooze round the 24-34 yd ring dragged Rotface
+        // into the Ooze Floods (40 yd out, 25 yd radius) and the stacked raid followed him (ilvl 245 runs
+        // 11-23: 0/8, the flood-trace showed the ooze kiter 2-6 yd from the boss on the ring).
+        if (bigOoze && bigOoze->IsAlive() && !assistTankAlive && !bigOozeHandled && boss->GetVictim() != bot)
             return HandleAssistTankPositioning(boss);
 
         return PositionMainTankAndMelee(boss, smallOoze);
     }
 
     if (botAI->IsAssistTank(bot))
+    {
+        // Rotface on the assist tank (the main tank died): hold him at the centre, out of the floods, instead of
+        // kiting him round the Big Ooze ring.
+        if (boss->GetVictim() == bot)
+        {
+            if (bot->GetExactDist2d(ICC_ROTFACE_CENTER_POSITION) > 7.0f)
+                return MoveTo(bot->GetMapId(), ICC_ROTFACE_CENTER_POSITION.GetPositionX(),
+                              ICC_ROTFACE_CENTER_POSITION.GetPositionY(), ICC_ROTFACE_CENTER_POSITION.GetPositionZ(),
+                              false, false, false, true, MovementPriority::MOVEMENT_COMBAT);
+            return false;
+        }
         return HandleAssistTankPositioning(boss);
+    }
 
     return false;
 }
