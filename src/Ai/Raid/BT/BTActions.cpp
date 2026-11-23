@@ -1928,10 +1928,18 @@ bool IllidanStormrageMainTankRepositionBossAction::Execute(Event /*event*/)
 
 bool IllidanStormrageLeaveFlameCrashAction::Execute(Event /*event*/)
 {
-    auto const& crashes = GetAllFlameCrashes(bot);
-    if (crashes.empty())
+    // Hazards with their clearance: Flame Crash (7 yd pulse) 9.5 yd, Blaze (8 yd) 10.5 yd.
+    std::vector<std::pair<Unit*, float>> hazards;
+    for (Unit* crash : GetAllFlameCrashes(bot))
+        hazards.emplace_back(crash, 9.5f);
+    std::list<Creature*> blazes;
+    bot->GetCreatureListWithEntryInGrid(blazes, static_cast<uint32>(BlackTempleNpcs::NPC_BLAZE), 30.0f);
+    for (Creature* b : blazes)
+        if (b->IsAlive())
+            hazards.emplace_back(b, 10.5f);
+    if (hazards.empty())
         return false;
-    // Nearest spot (rings 3-15 yd, 16 directions) that is 9.5 yd from every Flame Crash (damage radius 7).
+    // Nearest spot (rings 3-15 yd, 16 directions) clear of every hazard.
     float bestX = 0.0f, bestY = 0.0f;
     bool found = false;
     for (float r = 3.0f; r <= 15.0f && !found; r += 2.0f)
@@ -1940,8 +1948,8 @@ bool IllidanStormrageLeaveFlameCrashAction::Execute(Event /*event*/)
             float const a = float(i) * 3.14159265f / 8.0f;
             float const x = bot->GetPositionX() + r * std::cos(a), y = bot->GetPositionY() + r * std::sin(a);
             bool clear = true;
-            for (Unit* crash : crashes)
-                if (crash->GetDistance2d(x, y) < 9.5f)
+            for (auto const& [hazard, clearance] : hazards)
+                if (hazard->GetDistance2d(x, y) < clearance)
                 {
                     clear = false;
                     break;
@@ -2503,6 +2511,15 @@ bool IllidanStormragePositionAboveGrateAction::Execute(Event /*event*/)
     const uint8 index = botIndex % gratePositions.size();
 
     Position const& position = gratePositions[index];
+    // A Blaze on this grate point: stand down (the leave-fire action owns the bot); forcing the grate point back walked
+    // bots into the fire every tick (Blaze 19-27 per wipe, 11-22).
+    {
+        std::list<Creature*> blazes;
+        bot->GetCreatureListWithEntryInGrid(blazes, static_cast<uint32>(BlackTempleNpcs::NPC_BLAZE), 40.0f);
+        for (Creature* b : blazes)
+            if (b->IsAlive() && b->GetDistance2d(position.GetPositionX(), position.GetPositionY()) < 10.5f)
+                return false;
+    }
     if (bot->GetExactDist2d(position.GetPositionX(), position.GetPositionY()) > 0.2f)
     {
         return MoveTo(BLACK_TEMPLE_MAP_ID, position.GetPositionX(), position.GetPositionY(),

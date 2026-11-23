@@ -685,6 +685,15 @@ bool IllidanStormrageBotInFlameCrashTrigger::IsActive()
     for (Unit* crash : GetAllFlameCrashes(bot))
         if (bot->GetDistance2d(crash) < 8.5f)
             return true;
+    // Blaze (23259, 8 yd fire left by Flame Blast victims; 27 / 15 Blaze deaths, tp-20261122-232428-1). The Flame tanks
+    // (assist tanks 0/1) hold their Flame where it stands and are left alone.
+    if (botAI->IsAssistTankOfIndex(bot, 0, true) || botAI->IsAssistTankOfIndex(bot, 1, true))
+        return false;
+    std::list<Creature*> blazes;
+    bot->GetCreatureListWithEntryInGrid(blazes, static_cast<uint32>(BlackTempleNpcs::NPC_BLAZE), 15.0f);
+    for (Creature* b : blazes)
+        if (b->IsAlive() && bot->GetDistance2d(b) < 9.0f)
+            return true;
     return false;
 }
 
