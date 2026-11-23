@@ -26,6 +26,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Random.h"
+#include "SpellAuras.h"
 #include "Trigger.h"
 
 namespace SunwellEredar
@@ -193,6 +194,13 @@ namespace SunwellBrutallus
 {
     constexpr uint32 kBrutallus = 24882;
     constexpr uint32 SPELL_STOMP = 45185;
+    constexpr uint32 SPELL_METEOR_SLASH = 45150;
+
+    inline uint32 SlashStacks(Unit* u)
+    {
+        Aura* a = u ? u->GetAura(SPELL_METEOR_SLASH) : nullptr;
+        return a ? a->GetStackAmount() : 0;
+    }
 
     inline Creature* Boss(Player* bot)
     {
@@ -207,14 +215,16 @@ public:
     BrutallusTankSwapTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brutallus tank swap") {}
     bool IsActive() override
     {
-        if (!botAI->IsTank(bot) || bot->HasAura(SunwellBrutallus::SPELL_STOMP))
+        // Swap on Stomp, or when the tank carries 3+ Meteor Slash stacks (tanks died at x5, tp-20261123-090250-2) and
+        // this tank has at most 1 (stacks last 64 s, so three rotating tanks shed them).
+        if (!botAI->IsTank(bot) || bot->HasAura(SunwellBrutallus::SPELL_STOMP) || SunwellBrutallus::SlashStacks(bot) > 1)
             return false;
         Creature* boss = SunwellBrutallus::Boss(bot);
         if (!boss)
             return false;
         Unit* victim = boss->GetVictim();
         return victim && victim != bot && victim->IsPlayer() && botAI->IsTank(victim->ToPlayer()) &&
-               victim->HasAura(SunwellBrutallus::SPELL_STOMP);
+               (victim->HasAura(SunwellBrutallus::SPELL_STOMP) || SunwellBrutallus::SlashStacks(victim) >= 3);
     }
 };
 
