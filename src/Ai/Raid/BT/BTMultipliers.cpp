@@ -518,8 +518,11 @@ float IllidanStormrageDisableDefaultTargetingMultiplier::GetValue(Action* action
 
     if (botAI->IsRangedDps(bot))
     {
+        // Demon Form (phase 4): Illidan's Shadow Blast lands on his target and splashes 20 yd. He must stay on the
+        // warlock tank, so ranged DPS respect threat there; ignoring it pulled him onto ranged/healers (Shadow Blast
+        // 11, victims away from the warlock, tr-20261122-221930-1).
         if (phase != 2)
-            context->GetValue<bool>("neglect threat")->Set(true);
+            context->GetValue<bool>("neglect threat")->Set(phase != 4);
 
         if (dynamic_cast<DpsAssistAction*>(action))
             return 0.0f;
