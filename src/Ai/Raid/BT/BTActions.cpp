@@ -1926,6 +1926,38 @@ bool IllidanStormrageMainTankRepositionBossAction::Execute(Event /*event*/)
                   MovementPriority::MOVEMENT_FORCED, true, true);
 }
 
+bool IllidanStormrageLeaveFlameCrashAction::Execute(Event /*event*/)
+{
+    auto const& crashes = GetAllFlameCrashes(bot);
+    if (crashes.empty())
+        return false;
+    // Nearest spot (rings 3-15 yd, 16 directions) that is 9.5 yd from every Flame Crash (damage radius 7).
+    float bestX = 0.0f, bestY = 0.0f;
+    bool found = false;
+    for (float r = 3.0f; r <= 15.0f && !found; r += 2.0f)
+        for (int i = 0; i < 16; ++i)
+        {
+            float const a = float(i) * 3.14159265f / 8.0f;
+            float const x = bot->GetPositionX() + r * std::cos(a), y = bot->GetPositionY() + r * std::sin(a);
+            bool clear = true;
+            for (Unit* crash : crashes)
+                if (crash->GetDistance2d(x, y) < 9.5f)
+                {
+                    clear = false;
+                    break;
+                }
+            if (clear && bot->IsWithinLOS(x, y, bot->GetPositionZ() + 1.0f))
+            {
+                bestX = x; bestY = y; found = true;
+                break;
+            }
+        }
+    if (!found)
+        return false;
+    return MoveTo(BLACK_TEMPLE_MAP_ID, bestX, bestY, bot->GetPositionZ(), false, false, false, false,
+                  MovementPriority::MOVEMENT_FORCED, true, true);
+}
+
 bool IllidanStormrageMainTankRepositionBossAction::MoveToShadowTrap(GameObject* trap)
 {
     if (!trap)

@@ -178,6 +178,9 @@ public:
         creators["illidan stormrage grate is safe from flames"] =
             &RaidBlackTempleTriggerContext::illidan_stormrage_grate_is_safe_from_flames;
 
+        creators["illidan stormrage bot in flame crash"] =
+            &RaidBlackTempleTriggerContext::illidan_stormrage_bot_in_flame_crash;
+
         creators["illidan stormrage bot struck by dark barrage"] =
             &RaidBlackTempleTriggerContext::illidan_stormrage_bot_struck_by_dark_barrage;
 
@@ -381,6 +384,9 @@ private:
     }
     static Trigger* illidan_stormrage_grate_is_safe_from_flames(PlayerbotAI* botAI) {
         return new IllidanStormrageGrateIsSafeFromFlamesTrigger(botAI);
+    }
+    static Trigger* illidan_stormrage_bot_in_flame_crash(PlayerbotAI* botAI) {
+        return new IllidanStormrageBotInFlameCrashTrigger(botAI);
     }
     static Trigger* illidan_stormrage_bot_struck_by_dark_barrage(PlayerbotAI* botAI) {
         return new IllidanStormrageBotStruckByDarkBarrageTrigger(botAI);

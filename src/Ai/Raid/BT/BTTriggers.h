@@ -444,6 +444,17 @@ public:
     bool IsActive() override;
 };
 
+// Flame Crash (23336) pulses 7 yd fire (40841) every 2 s for 21 s; melee and close ranged stood in old patches (Flame
+// Crash 26 / 44 deaths, tp-20261122-223524-1). Everyone but Illidan's current target (the main tank has its own
+// reposition action) steps out.
+class IllidanStormrageBotInFlameCrashTrigger : public Trigger
+{
+public:
+    IllidanStormrageBotInFlameCrashTrigger(
+        PlayerbotAI* botAI) : Trigger(botAI, "illidan stormrage bot in flame crash") {}
+    bool IsActive() override;
+};
+
 class IllidanStormrageBossIsPreparingToLandTrigger : public Trigger
 {
 public:

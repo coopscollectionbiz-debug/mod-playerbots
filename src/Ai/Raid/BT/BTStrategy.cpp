@@ -172,6 +172,9 @@ void RaidBlackTempleStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("illidan stormrage grate is safe from flames", {
         NextAction("illidan stormrage position above grate", ACTION_EMERGENCY + 2) }));
 
+    triggers.push_back(new TriggerNode("illidan stormrage bot in flame crash", {
+        NextAction("illidan stormrage leave flame crash", ACTION_EMERGENCY + 7) }));
+
     triggers.push_back(new TriggerNode("illidan stormrage bot struck by dark barrage", {
         NextAction("illidan stormrage remove dark barrage", ACTION_EMERGENCY + 6) }));
 

@@ -178,6 +178,9 @@ public:
         creators["illidan stormrage position above grate"] =
             &RaidBlackTempleActionContext::illidan_stormrage_position_above_grate;
 
+        creators["illidan stormrage leave flame crash"] =
+            &RaidBlackTempleActionContext::illidan_stormrage_leave_flame_crash;
+
         creators["illidan stormrage remove dark barrage"] =
             &RaidBlackTempleActionContext::illidan_stormrage_remove_dark_barrage;
 
@@ -381,6 +384,9 @@ private:
     }
     static Action* illidan_stormrage_position_above_grate(PlayerbotAI* botAI) {
         return new IllidanStormragePositionAboveGrateAction(botAI);
+    }
+    static Action* illidan_stormrage_leave_flame_crash(PlayerbotAI* botAI) {
+        return new IllidanStormrageLeaveFlameCrashAction(botAI);
     }
     static Action* illidan_stormrage_remove_dark_barrage(PlayerbotAI* botAI) {
         return new IllidanStormrageRemoveDarkBarrageAction(botAI);

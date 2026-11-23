@@ -479,6 +479,14 @@ public:
     bool Execute(Event event) override;
 };
 
+class IllidanStormrageLeaveFlameCrashAction : public MovementAction
+{
+public:
+    IllidanStormrageLeaveFlameCrashAction(
+        PlayerbotAI* botAI) : MovementAction(botAI, "illidan stormrage leave flame crash") {}
+    bool Execute(Event event) override;
+};
+
 class IllidanStormrageRemoveDarkBarrageAction : public Action
 {
 public:

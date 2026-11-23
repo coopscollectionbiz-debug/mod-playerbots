@@ -677,6 +677,17 @@ bool IllidanStormrageGrateIsSafeFromFlamesTrigger::IsActive()
     return illidan && GetIllidanPhase(illidan) == 2;
 }
 
+bool IllidanStormrageBotInFlameCrashTrigger::IsActive()
+{
+    Unit* illidan = AI_VALUE2(Unit*, "find target", "illidan stormrage");
+    if (!illidan || illidan->GetVictim() == bot)
+        return false;
+    for (Unit* crash : GetAllFlameCrashes(bot))
+        if (bot->GetDistance2d(crash) < 8.5f)
+            return true;
+    return false;
+}
+
 bool IllidanStormrageBotStruckByDarkBarrageTrigger::IsActive()
 {
     if (bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_PALADIN &&
