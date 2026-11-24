@@ -171,6 +171,10 @@ void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         { NextAction("icc sindragosa frost bomb", ACTION_RAID + 7) }));
 
     //LICH KING
+    // Soul Reaper tank swap (ICCLkSoulReaper.h).
+    triggers.push_back(new TriggerNode("icc lich king soul reaper",
+        { NextAction("icc lich king soul reaper taunt", ACTION_EMERGENCY + 2) }));
+
     triggers.push_back(new TriggerNode("icc lich king shadow trap",
         { NextAction("icc lich king shadow trap", ACTION_RAID + 6) }));
 
