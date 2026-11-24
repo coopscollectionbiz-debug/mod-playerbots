@@ -174,6 +174,12 @@ void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // Soul Reaper tank swap (ICCLkSoulReaper.h).
     triggers.push_back(new TriggerNode("icc lich king soul reaper",
         { NextAction("icc lich king soul reaper taunt", ACTION_EMERGENCY + 2) }));
+    // Infest: healers top the raid above 90% (ICCLkSoulReaper.h). Class actions that don't apply are skipped.
+    triggers.push_back(new TriggerNode("icc lich king infest",
+        { NextAction("riptide on party", ACTION_RAID + 1), NextAction("chain heal on party", ACTION_RAID + 1),
+          NextAction("circle of healing on party", ACTION_RAID + 1), NextAction("flash heal on party", ACTION_RAID + 1),
+          NextAction("wild growth on party", ACTION_RAID + 1), NextAction("rejuvenation on party", ACTION_RAID + 1),
+          NextAction("flash of light on party", ACTION_RAID + 1) }));
 
     triggers.push_back(new TriggerNode("icc lich king shadow trap",
         { NextAction("icc lich king shadow trap", ACTION_RAID + 6) }));

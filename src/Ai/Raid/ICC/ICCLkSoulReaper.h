@@ -13,6 +13,7 @@
 #define PLAYERBOTS_ICCLKSOULREAPER_H
 
 #include "Action.h"
+#include "Group.h"
 #include "ICCTriggers.h"
 #include "Playerbots.h"
 #include "Trigger.h"
@@ -55,6 +56,32 @@ public:
         for (char const* spell : { "taunt", "growl", "hand of reckoning", "dark command" })
             if (botAI->CanCastSpell(spell, lk) && botAI->CastSpell(spell, lk))
                 return true;
+        return false;
+    }
+};
+
+// Infest (phase 2): a raid-wide shadow dot that keeps growing until the target is healed above 90% health. The
+// upstream strategy has none of it; with the Soul Reaper swap the raid reached phase 2 and Infest became the top
+// killer (7 of 8 deaths in tr-20261123-204103-6). Healers put their fast party heals first while anyone carrying
+// Infest is below 90%.
+class IccLichKingInfestTrigger : public Trigger
+{
+public:
+    IccLichKingInfestTrigger(PlayerbotAI* botAI) : Trigger(botAI, "icc lich king infest") {}
+    bool IsActive() override
+    {
+        if (!botAI->IsHeal(bot) || !IccLkSoulReaper::LichKing(bot))
+            return false;
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* m = ref->GetSource();
+            if (m && m->IsAlive() && m->GetMapId() == bot->GetMapId() && m->GetHealthPct() < 90.0f &&
+                botAI->HasAura("Infest", m) && bot->GetDistance(m) < 40.0f)
+                return true;
+        }
         return false;
     }
 };

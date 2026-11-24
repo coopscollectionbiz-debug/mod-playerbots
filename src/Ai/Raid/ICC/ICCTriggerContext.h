@@ -53,6 +53,7 @@ public:
         creators["icc bpc main tank"] = &RaidIccTriggerContext::icc_bpc_main_tank;
         creators["icc bpc dps empowered"] = &RaidIccTriggerContext::icc_bpc_dps_empowered;
         creators["icc lich king soul reaper"] = &RaidIccTriggerContext::icc_lich_king_soul_reaper;
+        creators["icc lich king infest"] = &RaidIccTriggerContext::icc_lich_king_infest;
         creators["icc bpc empowered vortex"] = &RaidIccTriggerContext::icc_bpc_empowered_vortex;
         creators["icc bpc kinetic bomb"] = &RaidIccTriggerContext::icc_bpc_kinetic_bomb;
         creators["icc bpc ball of flame"] = &RaidIccTriggerContext::icc_bpc_ball_of_flame;
@@ -123,6 +124,7 @@ private:
     static Trigger* icc_bpc_main_tank(PlayerbotAI* ai) { return new IccBpcMainTankTrigger(ai); }
     static Trigger* icc_bpc_dps_empowered(PlayerbotAI* ai) { return new IccBpcDpsEmpoweredTrigger(ai); }
     static Trigger* icc_lich_king_soul_reaper(PlayerbotAI* ai) { return new IccLichKingSoulReaperTrigger(ai); }
+    static Trigger* icc_lich_king_infest(PlayerbotAI* ai) { return new IccLichKingInfestTrigger(ai); }
     static Trigger* icc_bpc_empowered_vortex(PlayerbotAI* ai) { return new IccBpcEmpoweredVortexTrigger(ai); }
     static Trigger* icc_bpc_kinetic_bomb(PlayerbotAI* ai) { return new IccBpcKineticBombTrigger(ai); }
     static Trigger* icc_bpc_ball_of_flame(PlayerbotAI* ai) { return new IccBpcBallOfFlameTrigger(ai); }
