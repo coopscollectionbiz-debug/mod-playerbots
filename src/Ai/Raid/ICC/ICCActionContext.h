@@ -11,6 +11,7 @@
 #include "ICCActions.h"
 #include "ICCBpcDps.h"
 #include "ICCLkSoulReaper.h"
+#include "ICCSgTankSwap.h"
 #include "NamedObjectContext.h"
 
 class RaidIccActionContext : public NamedObjectContext<Action>
@@ -57,6 +58,7 @@ public:
         creators["icc bpc main tank"] = &RaidIccActionContext::icc_bpc_main_tank;
         creators["icc bpc dps empowered"] = &RaidIccActionContext::icc_bpc_dps_empowered;
         creators["icc lich king soul reaper taunt"] = &RaidIccActionContext::icc_lich_king_soul_reaper_taunt;
+        creators["icc sindragosa tank swap"] = &RaidIccActionContext::icc_sindragosa_tank_swap;
         creators["icc bpc empowered vortex"] = &RaidIccActionContext::icc_bpc_empowered_vortex;
         creators["icc bpc kinetic bomb"] = &RaidIccActionContext::icc_bpc_kinetic_bomb;
         creators["icc bpc ball of flame"] = &RaidIccActionContext::icc_bpc_ball_of_flame;
@@ -130,6 +132,7 @@ private:
     static Action* icc_bpc_main_tank(PlayerbotAI* ai) { return new IccBpcMainTankAction(ai); }
     static Action* icc_bpc_dps_empowered(PlayerbotAI* ai) { return new IccBpcDpsEmpoweredAction(ai); }
     static Action* icc_lich_king_soul_reaper_taunt(PlayerbotAI* ai) { return new IccLichKingSoulReaperTauntAction(ai); }
+    static Action* icc_sindragosa_tank_swap(PlayerbotAI* ai) { return new IccSindragosaTankSwapAction(ai); }
     static Action* icc_bpc_empowered_vortex(PlayerbotAI* ai) { return new IccBpcEmpoweredVortexAction(ai); }
     static Action* icc_bpc_kinetic_bomb(PlayerbotAI* ai) { return new IccBpcKineticBombAction(ai); }
     static Action* icc_bpc_ball_of_flame(PlayerbotAI* ai) { return new IccBpcBallOfFlameAction(ai); }

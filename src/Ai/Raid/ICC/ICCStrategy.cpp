@@ -174,6 +174,10 @@ void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // Raid-only frost resistance aura at Sindragosa (RaidResistanceBuff.h).
     triggers.push_back(new TriggerNode("raid resistance buff", { NextAction("raid resistance buff", ACTION_RAID + 5) }));
 
+    // Sindragosa tank swap on Mystic Buffet stacks / off non-tanks (ICCSgTankSwap.h).
+    triggers.push_back(new TriggerNode("icc sindragosa tank swap",
+        { NextAction("icc sindragosa tank swap", ACTION_EMERGENCY + 2) }));
+
     // Soul Reaper tank swap (ICCLkSoulReaper.h).
     triggers.push_back(new TriggerNode("icc lich king soul reaper",
         { NextAction("icc lich king soul reaper taunt", ACTION_EMERGENCY + 2) }));

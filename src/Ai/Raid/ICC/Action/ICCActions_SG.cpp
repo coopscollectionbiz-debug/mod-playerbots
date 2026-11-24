@@ -6,6 +6,7 @@
 
 #include "GenericSpellActions.h"
 #include "ICCActions.h"
+#include "ICCSgTankSwap.h"
 #include "ICCTriggers.h"
 #include "Multiplier.h"
 #include "NearestNpcsValue.h"
@@ -107,10 +108,17 @@ bool IccSindragosaGroupPositionAction::HandleTankPositioning(Unit* boss)
 
     if (botAI->IsMainTank(bot))
     {
-        // Taunt the boss back whenever anyone else has her
+        // Taunt the boss back from a non-tank, or from a tank holding fewer Mystic Buffet stacks than this one. The
+        // unconditional taunt-back meant no swap at all: in phase 3 the main tank stacked Mystic Buffet until it died
+        // and she turned on the raid (11-23: melee/Cleave on healers and ranged at 22-32%; ICCSgTankSwap.h).
         Unit* const victim = boss->GetVictim();
         if (victim && victim != bot)
-            IccCastClassTaunt(bot, botAI, boss);
+        {
+            Player* const vp = victim->ToPlayer();
+            bool const victimIsTank = vp && botAI->IsTank(vp);
+            if (!victimIsTank || IccSgTankSwap::BuffetStacks(bot) <= IccSgTankSwap::BuffetStacks(victim))
+                IccCastClassTaunt(bot, botAI, boss);
+        }
 
         // Drag boss toward the arena centre when it has drifted too far
         if (distBossToCenter > 16.0f && distToTankPos <= 20.0f)
