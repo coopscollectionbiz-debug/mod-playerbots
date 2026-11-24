@@ -621,7 +621,41 @@ bool IccSindragosaFrostBeaconAction::HandleBeaconedPlayer(Unit const* boss)
         if (!bot->HasAura(SPELL_NITRO_BOOSTS))
             bot->AddAura(SPELL_NITRO_BOOSTS, bot);
         botAI->Reset();
-        return MoveToPositionIfNeeded(ICC_SINDRAGOSA_THOMBMB2_POSITION, POSITION_TOLERANCE);
+        // Ice Tomb (70157) entombs and hits everyone within 10 yd of the beacon. The raid hides behind the last tomb
+        // to shed Mystic Buffet, and that tomb sits on this same fixed spot, so each new beacon walked into the
+        // hiding raid (11-24 ilvl 245: 4 Ice Tomb deaths per wipe, all at THOMBMB2). Keep the fixed spot when it is
+        // clear, else rotate round the boss at the same distance to the first spot 13+ yd from every group member.
+        Position dest = ICC_SINDRAGOSA_THOMBMB2_POSITION;
+        Group* const group_ = bot->GetGroup();
+        auto clear = [&](float x, float y)
+        {
+            if (!group_)
+                return true;
+            for (GroupReference* ref = group_->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* m = ref->GetSource();
+                if (m && m != bot && m->IsAlive() && m->GetMapId() == bot->GetMapId() && m->GetExactDist2d(x, y) < 13.0f)
+                    return false;
+            }
+            return true;
+        };
+        if (group_ && !clear(dest.GetPositionX(), dest.GetPositionY()))
+        {
+            float const cx = boss->GetPositionX(), cy = boss->GetPositionY();
+            float const r = std::hypot(dest.GetPositionX() - cx, dest.GetPositionY() - cy);
+            float const a0 = std::atan2(dest.GetPositionY() - cy, dest.GetPositionX() - cx);
+            for (float const turn : {0.5f, -0.5f, 1.0f, -1.0f, 1.5f, -1.5f, 2.0f, -2.0f})
+            {
+                float const x = cx + std::cos(a0 + turn) * r;
+                float const y = cy + std::sin(a0 + turn) * r;
+                if (clear(x, y) && bot->IsWithinLOS(x, y, dest.GetPositionZ()))
+                {
+                    dest = Position(x, y, dest.GetPositionZ());
+                    break;
+                }
+            }
+        }
+        return MoveToPositionIfNeeded(dest, POSITION_TOLERANCE);
     }
 
     // Regular beacon positioning using tomb spots
