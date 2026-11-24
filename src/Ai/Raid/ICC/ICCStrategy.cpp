@@ -171,6 +171,9 @@ void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         { NextAction("icc sindragosa frost bomb", ACTION_RAID + 7) }));
 
     //LICH KING
+    // Raid-only frost resistance aura at Sindragosa (RaidResistanceBuff.h).
+    triggers.push_back(new TriggerNode("raid resistance buff", { NextAction("raid resistance buff", ACTION_RAID + 5) }));
+
     // Soul Reaper tank swap (ICCLkSoulReaper.h).
     triggers.push_back(new TriggerNode("icc lich king soul reaper",
         { NextAction("icc lich king soul reaper taunt", ACTION_EMERGENCY + 2) }));

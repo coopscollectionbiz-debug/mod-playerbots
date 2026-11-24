@@ -59,6 +59,10 @@ namespace RaidResistanceBuff
         // the healers (tp-20261123-021943-1). Real warlock tanks wear shadow-resistance gear; bots have none.
         // TBC BRANCH EXPERIMENT (tbc/raid-work): needs the user's approval before it ships.
         {564, 22917, SPELL_SHADOW, false},
+        // ICC Sindragosa: Frost Aura, Frost Breath, Ice Tomb and Frost Bomb were most of the deaths once her
+        // first-summon Fury was out of the way (tr-20261123-213927-4: wipe at 12%, Ice Tomb 7, Frost Aura 5).
+        // WOTLK BRANCH EXPERIMENT: needs the user's approval before it ships. Hosted by the ICC strategy.
+        {631, 36853, SPELL_FROST, false},
     };
 
     inline uint32 WantedSpell(Player* bot, PlayerbotAI* botAI)
