@@ -178,6 +178,10 @@ void RaidIccStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("icc sindragosa tank swap",
         { NextAction("icc sindragosa tank swap", ACTION_EMERGENCY + 2) }));
 
+    // Defile escape for every bot outside Remorseless Winter (ICCLkSoulReaper.h).
+    triggers.push_back(new TriggerNode("icc lich king defile escape",
+        { NextAction("icc lich king defile escape", ACTION_EMERGENCY + 3) }));
+
     // Soul Reaper tank swap (ICCLkSoulReaper.h).
     triggers.push_back(new TriggerNode("icc lich king soul reaper",
         { NextAction("icc lich king soul reaper taunt", ACTION_EMERGENCY + 2) }));

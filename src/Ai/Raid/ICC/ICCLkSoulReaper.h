@@ -13,7 +13,11 @@
 #define PLAYERBOTS_ICCLKSOULREAPER_H
 
 #include "Action.h"
+#include <list>
+#include <cmath>
+#include "MovementActions.h"
 #include "Group.h"
+#include "ICCShared.h"
 #include "ICCTriggers.h"
 #include "Playerbots.h"
 #include "Trigger.h"
@@ -81,6 +85,81 @@ public:
             if (m && m->IsAlive() && m->GetMapId() == bot->GetMapId() && m->GetHealthPct() < 90.0f &&
                 botAI->HasAura("Infest", m) && bot->GetDistance(m) < 40.0f)
                 return true;
+        }
+        return false;
+    }
+};
+
+// Defile (phases 2-3): upstream's escape lives in the "adds" action, whose trigger is off for anyone carrying Necrotic
+// Plague (and a few other states), so those bots stood in it while it grew; at ilvl 264 Defile was 9 of 10 deaths in one
+// wipe (tr-20261124-062811-5). Every bot within a Defile's current radius + 3 yd steps out to radius + 6, staying
+// within 38 yd of the platform centre (the edge collapses after the first transition). Remorseless Winter keeps its
+// own evacuation in the Winter action.
+namespace IccLkDefile
+{
+    constexpr float CENTER_X = 503.0f, CENTER_Y = -2124.0f, SAFE_FROM_CENTER = 38.0f;
+
+    inline float Radius(Unit const* defile, Difficulty diff)
+    {
+        for (uint32 const auraId : DEFILE_AURAS)
+            if (Aura const* grow = defile->GetAura(auraId))
+                return 6.0f + grow->GetStackAmount() *
+                                  ((diff == RAID_DIFFICULTY_10MAN_HEROIC || diff == RAID_DIFFICULTY_10MAN_NORMAL) ? 1.4f : 0.95f);
+        return 6.0f;
+    }
+
+    inline Creature* Threat(Player* bot, float margin)
+    {
+        std::list<Creature*> defiles;
+        bot->GetCreatureListWithEntryInGrid(defiles, DEFILE_NPC_ID, 60.0f);
+        Difficulty const diff = bot->GetRaidDifficulty();
+        Creature* worst = nullptr;
+        float worstGap = 0.0f;
+        for (Creature* d : defiles)
+        {
+            if (!d || !d->IsAlive())
+                continue;
+            float const gap = Radius(d, diff) + margin - bot->GetExactDist2d(d);
+            if (gap > worstGap)
+            {
+                worst = d;
+                worstGap = gap;
+            }
+        }
+        return worst;
+    }
+}
+
+class IccLichKingDefileEscapeTrigger : public Trigger
+{
+public:
+    IccLichKingDefileEscapeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "icc lich king defile escape") {}
+    bool IsActive() override
+    {
+        Creature* lk = IccLkSoulReaper::LichKing(bot);
+        return lk && bot->IsAlive() && !IccBossHasRemorselessWinter(lk) && IccLkDefile::Threat(bot, 3.0f);
+    }
+};
+
+class IccLichKingDefileEscapeAction : public MovementAction
+{
+public:
+    IccLichKingDefileEscapeAction(PlayerbotAI* botAI) : MovementAction(botAI, "icc lich king defile escape") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* defile = IccLkDefile::Threat(bot, 3.0f);
+        if (!defile)
+            return false;
+        float const want = IccLkDefile::Radius(defile, bot->GetRaidDifficulty()) + 6.0f;
+        float const base = std::atan2(bot->GetPositionY() - defile->GetPositionY(), bot->GetPositionX() - defile->GetPositionX());
+        for (float const turn : {0.0f, 0.6f, -0.6f, 1.2f, -1.2f, 1.8f, -1.8f, 2.4f, -2.4f, 3.14f})
+        {
+            float const x = defile->GetPositionX() + std::cos(base + turn) * want;
+            float const y = defile->GetPositionY() + std::sin(base + turn) * want;
+            if (std::hypot(x - IccLkDefile::CENTER_X, y - IccLkDefile::CENTER_Y) > IccLkDefile::SAFE_FROM_CENTER)
+                continue;
+            return MoveTo(bot->GetMapId(), x, y, bot->GetPositionZ(), false, false, false, false,
+                          MovementPriority::MOVEMENT_FORCED);
         }
         return false;
     }

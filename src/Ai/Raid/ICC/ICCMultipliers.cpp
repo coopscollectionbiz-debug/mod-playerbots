@@ -833,6 +833,17 @@ float IccSindragosaMultiplier::GetValue(Action* action)
             return 0.0f;
     }
 
+    // Normal: the action above only swallowed one tick at 6+ Instability, so marked casters kept casting and Backlash
+    // (2k per stack to everyone within 20 yd when Unchained Magic ends) killed 3 per run at ilvl 264 (11-24). From 4
+    // stacks they only move until it ends.
+    if (aura && (diff == RAID_DIFFICULTY_10MAN_NORMAL || diff == RAID_DIFFICULTY_25MAN_NORMAL))
+    {
+        Aura* instability = botAI->GetAura("Instability", bot, false, true);
+        if (instability && instability->GetStackAmount() >= 4 && !dynamic_cast<MovementAction*>(action) &&
+            !dynamic_cast<IccSindragosaUnchainedMagicAction*>(action))
+            return 0.0f;
+    }
+
     // Check if boss is casting blistering cold (using both normal and heroic spell IDs)
     if (boss->HasUnitState(UNIT_STATE_CASTING) && IccBossCastingBlisteringCold(boss))
     {
