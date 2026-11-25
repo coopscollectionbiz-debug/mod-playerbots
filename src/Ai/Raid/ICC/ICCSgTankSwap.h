@@ -46,7 +46,9 @@ public:
     IccSindragosaTankSwapTrigger(PlayerbotAI* botAI) : Trigger(botAI, "icc sindragosa tank swap") {}
     bool IsActive() override
     {
-        if (!botAI->IsTank(bot))
+        // Only the two tanks that hold the tank spot swap. In 25-player a third tank stands elsewhere, and its taunt
+        // dragged her ~40 yd off the spot so her melee and Cleave landed on the raid (tr-20261125-171830-6).
+        if (!botAI->IsMainTank(bot) && !botAI->IsAssistTankOfIndex(bot, 0, true))
             return false;
         Creature* boss = IccSgTankSwap::Sindragosa(bot);
         if (!boss)
