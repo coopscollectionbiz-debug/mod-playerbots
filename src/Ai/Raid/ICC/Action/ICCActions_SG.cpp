@@ -6,6 +6,7 @@
 
 #include "GenericSpellActions.h"
 #include "ICCActions.h"
+#include "Ai/Raid/RaidDiag.h"
 #include "ICCSgTankSwap.h"
 #include "ICCTriggers.h"
 #include "Multiplier.h"
@@ -63,6 +64,35 @@ Position SgSafeMeleeSpot(Unit const* boss)
     return Position(boss->GetPositionX() + dx * scale, boss->GetPositionY() + dy * scale,
                     ICC_SINDRAGOSA_MELEE_POSITION.GetPositionZ());
 }
+// Phase 3 hide spot: straight behind the tomb from where Sindragosa actually stands, the first point her line of
+// sight is blocked by the ice block (GO 201722, collides). The fixed LOS2 spot only worked while the tomb fell on the
+// fixed beacon spot and she stood on the fixed tank spot; in 25-player the beacon moves to a clear spot and she
+// drifts, so bots at LOS2 stayed in sight and stacked Mystic Buffet until Frost Aura killed them (11-25: 0/9 at
+// 251 even at 60% health and damage, every wipe in phase 3). Falls back to LOS2.
+static Position SgTombHideSpot(Unit* boss, Creature* tomb, Player* bot)
+{
+    float const dx = tomb->GetPositionX() - boss->GetPositionX();
+    float const dy = tomb->GetPositionY() - boss->GetPositionY();
+    float const len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1.0f)
+        return ICC_SINDRAGOSA_LOS2_POSITION;
+    float const base = std::atan2(dy, dx);
+    float const z = tomb->GetPositionZ();
+    for (float const back : {3.5f, 5.0f, 6.5f})
+        for (float const turn : {0.0f, 0.12f, -0.12f, 0.25f, -0.25f})
+        {
+            float x = tomb->GetPositionX() + std::cos(base + turn) * back;
+            float y = tomb->GetPositionY() + std::sin(base + turn) * back;
+            float pz = z;
+            bot->UpdateAllowedPositionZ(x, y, pz);
+            if (std::fabs(pz - z) > 3.0f)
+                continue;
+            if (!boss->IsWithinLOS(x, y, pz + 2.0f))
+                return Position(x, y, pz);
+        }
+    return ICC_SINDRAGOSA_LOS2_POSITION;
+}
+
 }  // namespace
 
 bool IccSindragosaGroupPositionAction::Execute(Event /*event*/)
@@ -984,15 +1014,18 @@ bool IccSindragosaMysticBuffetAction::Execute(Event /*event*/)
         return false;
     }
 
-    bool const atLOS2 = bot->GetExactDist2d(ICC_SINDRAGOSA_LOS2_POSITION.GetPositionX(),
-                                            ICC_SINDRAGOSA_LOS2_POSITION.GetPositionY()) <= 2.0f;
+    Position const hide = SgTombHideSpot(boss, tombs.front(), bot);
+    bool const hidden = !boss->IsWithinLOS(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ() + 2.0f);
+    bool const atHide = bot->GetExactDist2d(hide.GetPositionX(), hide.GetPositionY()) <= 2.0f;
+    RAID_DIAG("playerbots", "[RAID_DIAG] Sindragosa hide: {} at {:.1f} {:.1f} -> {:.1f} {:.1f} hidden {} buffet {}",
+              bot->GetName(), bot->GetPositionX(), bot->GetPositionY(), hide.GetPositionX(), hide.GetPositionY(),
+              hidden ? 1 : 0, botAI->HasAura("Mystic Buffet", bot) ? 1 : 0);
 
-    if (!atLOS2)
+    if (!atHide && !hidden)
     {
         botAI->Reset();
-        return MoveTo(bot->GetMapId(), ICC_SINDRAGOSA_LOS2_POSITION.GetPositionX(),
-                      ICC_SINDRAGOSA_LOS2_POSITION.GetPositionY(), ICC_SINDRAGOSA_LOS2_POSITION.GetPositionZ(),
-                      false, false, false, true, MovementPriority::MOVEMENT_FORCED);
+        return MoveTo(bot->GetMapId(), hide.GetPositionX(), hide.GetPositionY(), hide.GetPositionZ(), false, false,
+                      false, true, MovementPriority::MOVEMENT_FORCED);
     }
 
     // In place: healers are free to heal, only their movement is blocked
