@@ -21,6 +21,7 @@
 #include "Creature.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "Trigger.h"
 
@@ -42,6 +43,7 @@ namespace RaidResistanceBuff
         uint32 boss;
         uint32 spell;
         bool tanksAndMeleeOnly;
+        int32 amount = 0;  // 0: the spell's own +140
     };
 
     constexpr Rule RULES[] = {
@@ -62,13 +64,13 @@ namespace RaidResistanceBuff
         // ICC Sindragosa: Frost Aura, Frost Breath, Ice Tomb and Frost Bomb were most of the deaths once her
         // first-summon Fury was out of the way (tr-20261123-213927-4: wipe at 12%, Ice Tomb 7, Frost Aura 5).
         // WOTLK BRANCH EXPERIMENT: needs the user's approval before it ships. Hosted by the ICC strategy.
-        {631, 36853, SPELL_FROST, false},
+        {631, 36853, SPELL_FROST, false, 250},  // 11-26 user: more frost resistance (140 -> 250)
     };
 
-    inline uint32 WantedSpell(Player* bot, PlayerbotAI* botAI)
+    inline Rule const* WantedRule(Player* bot, PlayerbotAI* botAI)
     {
         if (!bot || !bot->IsAlive() || !bot->GetMap() || !bot->GetMap()->IsRaid())
-            return 0;
+            return nullptr;
         for (Rule const& r : RULES)
         {
             if (bot->GetMapId() != r.map)
@@ -76,9 +78,15 @@ namespace RaidResistanceBuff
             if (r.tanksAndMeleeOnly && botAI->IsRanged(bot) && !botAI->IsTank(bot))
                 continue;
             if (bot->FindNearestCreature(r.boss, RANGE, true))
-                return r.spell;
+                return &r;
         }
-        return 0;
+        return nullptr;
+    }
+
+    inline uint32 WantedSpell(Player* bot, PlayerbotAI* botAI)
+    {
+        Rule const* r = WantedRule(bot, botAI);
+        return r ? r->spell : 0;
     }
 
     // True when the bot's resistance buffs differ from what it should carry now (missing, about to run out, or a
@@ -135,6 +143,15 @@ public:
         }
         if (!aura)
             return false;
+        if (RaidResistanceBuff::Rule const* rule = RaidResistanceBuff::WantedRule(bot, botAI))
+            if (rule->amount > 0)
+                if (AuraEffect* eff = aura->GetEffect(EFFECT_0))
+                    if (eff->GetAmount() != rule->amount)
+                    {
+                        eff->ChangeAmount(rule->amount);
+                        RAID_DIAG("playerbots", "[RaidResistanceBuff] {} +{}: amount set to {}", bot->GetName(),
+                                  wanted, rule->amount);
+                    }
         aura->SetMaxDuration(RaidResistanceBuff::DURATION_MS);
         aura->SetDuration(RaidResistanceBuff::DURATION_MS);
         return true;
