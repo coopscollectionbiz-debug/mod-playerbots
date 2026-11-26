@@ -15,6 +15,7 @@
 #include "HunterActions.h"
 #include "ICCActions.h"
 #include "ICCScripts.h"
+#include "ICCSgTankSwap.h"
 #include "ICCTriggers.h"
 #include "MageActions.h"
 #include "MovementActions.h"
@@ -921,22 +922,23 @@ float IccSindragosaMultiplier::GetValue(Action* action)
     {
         if (boss->HealthBelowPct(35))
         {
-            // Assist tank: hold the tank position and face the boss only, never
-            // chase the marked tomb. A beaconed assist tank returns at the Frost
-            // Beacon branch above and moves to its beacon spot instead.
-            if (!botAI->IsMainTank(bot))
-            {
-                if (dynamic_cast<IccSindragosaGroupPositionAction*>(action) ||
-                    dynamic_cast<TankFaceAction*>(action))
-                    return 1.0f;
-                return 0.0f;
-            }
-
-            if (dynamic_cast<TankFaceAction*>(action) ||
-                dynamic_cast<AttackAction*>(action) || dynamic_cast<MovementAction*>(action))
+            // Tanks never chase the marked tomb, but they must keep their threat rotation, taunts and the stack swap
+            // (IccSindragosaTankSwapAction): allowing only auto-attack/move/face left the main tank on white hits and
+            // the assist tank idle, so DPS out-threatened them right after 35% and she walked to the raid's hide spot,
+            // cleaving and breathing on it (11-26 25-player: boss at 4440,2498 killing 6 bots while both tanks stood
+            // at the tank spot). Anything aimed at her, at the bot itself or at nothing is allowed.
+            if (dynamic_cast<IccSindragosaGroupPositionAction*>(action) || dynamic_cast<TankFaceAction*>(action) ||
+                dynamic_cast<IccSindragosaTankSwapAction*>(action))
                 return 1.0f;
-            else
-                return 0.0f;
+            Unit* const target = action->GetTarget();
+            bool const onBoss = !target || target == boss || target == bot;
+            if (dynamic_cast<AttackAction*>(action))
+                return onBoss ? 1.0f : 0.0f;
+            // Assist tank: hold the tank position (no free movement). A beaconed assist tank returns at the Frost
+            // Beacon branch above and moves to its beacon spot instead.
+            if (dynamic_cast<MovementAction*>(action))
+                return botAI->IsMainTank(bot) ? 1.0f : 0.0f;
+            return onBoss ? 1.0f : 0.0f;
         }
     }
 

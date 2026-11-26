@@ -122,6 +122,16 @@ bool IccSindragosaGroupPositionAction::Execute(Event /*event*/)
 
 bool IccSindragosaGroupPositionAction::HandleTankPositioning(Unit* boss)
 {
+    // Last phase: the skull sits on the tomb, so keep tanks targeting her; the multiplier blocks anything they aim
+    // elsewhere and a tank stuck on a tomb target would do nothing at all.
+    if (boss->HealthBelowPct(35) && boss->IsAlive() && AI_VALUE(Unit*, "current target") != boss)
+    {
+        context->GetValue<Unit*>("current target")->Set(boss);
+        bot->SetTarget(boss->GetGUID());
+        if (bot->GetVictim() != boss)
+            bot->Attack(boss, true);
+    }
+
     float const distBossToCenter = boss->GetExactDist2d(ICC_SINDRAGOSA_CENTER_POSITION);
     float const distToTankPos = bot->GetExactDist2d(ICC_SINDRAGOSA_TANK_POSITION);
 
