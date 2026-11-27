@@ -513,8 +513,14 @@ std::vector<GeneratorInfo> GetAllGeneratorInfosByDbGuids(
         if (bounds.first == bounds.second)
             continue;
 
+        // AzerothCore keeps all four generators in GO_STATE_ACTIVE for the whole fight (the trace showed s0 on
+        // every one), so the state never marks one as used and this lookup found none: no core was ever used.
+        // A generator still feeds the barrier while the invisible trigger Vashj summoned on it is alive (the
+        // trigger casts Magic Barrier and goes away when a core is used on the generator).
         GameObject* go = bounds.first->second;
-        if (!go || go->GetGoState() != GO_STATE_READY)
+        if (!go || !go->isSpawned())
+            continue;
+        if (!go->FindNearestCreature(NPC_WORLD_INVISIBLE_TRIGGER, 5.0f, true))
             continue;
 
         GeneratorInfo info;

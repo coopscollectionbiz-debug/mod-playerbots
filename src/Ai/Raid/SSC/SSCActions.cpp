@@ -14,6 +14,10 @@
 #include "Playerbots.h"
 #include "RtiTargetValue.h"
 #include "SSCHelpers.h"
+#include "Ai/Raid/RaidDiag.h"
+#include "StringFormat.h"
+#include <mutex>
+#include <unordered_map>
 
 using namespace SerpentShrineCavernHelpers;
 using namespace EncounterHelpers;
@@ -1810,11 +1814,77 @@ bool LadyVashjStaticChargeMoveAwayFromGroupAction::Execute(Event /*event*/)
     return false;
 }
 
+// Phase-2 trace (AiPlayerbot.RaidDiagnostics), every 2 s per instance: Tainted Elementals and their
+// victims, who holds a core, the core chain, active generators, and who each Strider/Elite is on.
+static void LadyVashjPhase2Trace(PlayerbotAI* botAI, Player* bot, Unit* vashj)
+{
+    if (!RaidDiagEnabled() || !IsLadyVashjInPhase2(botAI))
+        return;
+    static std::mutex m;
+    static std::unordered_map<uint32, uint32> last;
+    uint32 const now = getMSTime();
+    {
+        std::lock_guard<std::mutex> lock(m);
+        uint32& l = last[bot->GetInstanceId()];
+        if (l && getMSTimeDiff(l, now) < 2000)
+            return;
+        l = now;
+    }
+    auto who = [](Unit* u) -> std::string
+    {
+        Unit* v = u ? u->GetVictim() : nullptr;
+        if (!v)
+            return "none";
+        return Acore::StringFormat("{}{}", v->GetName(),
+                                   v->IsPlayer() && PlayerbotAI::IsTank(v->ToPlayer()) ? "(tank)" : "");
+    };
+    std::string tainted, adds, holders;
+    std::list<Creature*> units;
+    vashj->GetCreatureListWithEntryInGrid(units, NPC_TAINTED_ELEMENTAL, 200.0f);
+    for (Creature* c : units)
+        tainted += Acore::StringFormat(" {}{:.0f}%@{:.0f}yd->{}", c->IsAlive() ? "" : "DEAD ", c->GetHealthPct(),
+                                       vashj->GetExactDist2d(c), c->IsAlive() ? who(c) : std::string("-"));
+    for (uint32 entry : { uint32(NPC_COILFANG_STRIDER), uint32(NPC_COILFANG_ELITE) })
+    {
+        units.clear();
+        vashj->GetCreatureListWithEntryInGrid(units, entry, 200.0f);
+        for (Creature* c : units)
+            if (c->IsAlive())
+                adds += Acore::StringFormat(" {} {:.0f}%->{}", entry == NPC_COILFANG_STRIDER ? "Strider" : "Elite",
+                                            c->GetHealthPct(), who(c));
+    }
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* p = ref->GetSource())
+                if (p->HasItemCount(ITEM_TAINTED_CORE, 1, false))
+                    holders += " " + p->GetName();
+    auto nm = [](Player* p) { return p ? p->GetName() : std::string("none"); };
+    size_t const gens = GetAllGeneratorInfosByDbGuids(vashj->GetMap(), SHIELD_GENERATOR_DB_GUIDS).size();
+    // Why the lookup finds no generator: missing from the spawn-id store, or a GO state other than READY.
+    std::string genState;
+    for (uint32 dbGuid : SHIELD_GENERATOR_DB_GUIDS)
+    {
+        auto bounds = vashj->GetMap()->GetGameObjectBySpawnIdStore().equal_range(dbGuid);
+        if (bounds.first == bounds.second)
+            genState += " missing";
+        else if (GameObject* go = bounds.first->second)
+            genState += Acore::StringFormat(" s{}{}", uint32(go->GetGoState()), go->isSpawned() ? "" : "(unspawned)");
+    }
+    holders += " | genstate" + genState;
+    RAID_DIAG("playerbots.ssc", "[SSC Vashj P2] instance {} | Vashj {:.0f}% gens {} | tainted:{} | core:{} | chain {} > {} > {} > {} > {} | adds:{}",
+              bot->GetInstanceId(), vashj->GetHealthPct(), gens, tainted.empty() ? " none" : tainted,
+              holders.empty() ? " none" : holders, nm(GetDesignatedCoreLooter(botAI, bot)),
+              nm(GetFirstTaintedCorePasser(botAI, bot)), nm(GetSecondTaintedCorePasser(botAI, bot)),
+              nm(GetThirdTaintedCorePasser(botAI, bot)), nm(GetFourthTaintedCorePasser(botAI, bot)),
+              adds.empty() ? " none" : adds);
+}
+
 bool LadyVashjAssignPhase2AndPhase3DpsPriorityAction::Execute(Event /*event*/)
 {
     Unit* vashj = AI_VALUE2(Unit*, "find target", "lady vashj");
     if (!vashj)
         return false;
+    LadyVashjPhase2Trace(botAI, bot, vashj);
 
     Position const& center = VASHJ_PLATFORM_CENTER_POSITION;
     float platformZ = center.GetPositionZ();
@@ -2108,37 +2178,117 @@ bool LadyVashjLootTaintedCoreAction::Execute(Event /*event*/)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member->HasItemCount(ITEM_TAINTED_CORE, 1, false))
-            return false;
+        if (!member || !member->HasItemCount(ITEM_TAINTED_CORE, 1, false))
+            continue;
+        // A dead holder's core is lost, as the boss script does for a looted core (its Paralyze aura removed
+        // by death destroys it); the passed copies carry no aura, so without this a corpse blocked all looting.
+        if (!member->IsAlive())
+        {
+            member->DestroyItemCount(ITEM_TAINTED_CORE, -1, true);
+            continue;
+        }
+        return false;
     }
 
     constexpr float searchRadius = 150.0f;
     Creature* elemental = bot->FindNearestCreature(NPC_TAINTED_ELEMENTAL, searchRadius, false);
 
+    // Diagnostic (RaidDiagnostics): why the designated looter never gets a core.
+    auto diag = [&](char const* why)
+    {
+        if (!RaidDiagEnabled())
+            return;
+        static std::mutex m;
+        static std::unordered_map<uint64, uint32> last;
+        uint32 const now = getMSTime();
+        {
+            std::lock_guard<std::mutex> lock(m);
+            uint32& l = last[bot->GetGUID().GetRawValue()];
+            if (l && getMSTimeDiff(l, now) < 2000)
+                return;
+            l = now;
+        }
+        RAID_DIAG("playerbots.ssc", "[SSC Vashj loot] {} {} | elemental {} dist {:.1f} dz {:.1f} allowed {} lootable {} recipient {} looted {}",
+                  bot->GetName(), why, elemental ? (elemental->IsAlive() ? "alive" : "dead") : "none",
+                  elemental ? bot->GetDistance(elemental) : -1.0f,
+                  elemental ? elemental->GetPositionZ() - bot->GetPositionZ() : 0.0f,
+                  elemental && !elemental->IsAlive() ? bot->isAllowedToLoot(elemental) : false,
+                  elemental ? elemental->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) : false,
+                  elemental && elemental->GetLootRecipient() ? elemental->GetLootRecipient()->GetName() : std::string("none"),
+                  elemental ? elemental->loot.isLooted() : false);
+    };
+
     if (!elemental || elemental->IsAlive())
+    {
+        if (elemental)
+            diag("elemental alive");
         return false;
-
-    LootObject loot(bot, elemental->GetGUID());
-    if (!loot.IsLootPossible(bot))
-        return false;
-
-    context->GetValue<LootObject>("loot target")->Set(loot);
+    }
 
     const float maxLootRange = sPlayerbotAIConfig.lootDistance;
     constexpr float distFromObject = 2.0f;
 
-    if (bot->GetDistance(elemental) > maxLootRange)
+    // Walk to the corpse before the loot check: IsLootPossible rejects a corpse more than 3 yd below the
+    // bot, and the elementals die on the stairs/water edge below the looter (trace: dz -4 to -18), so the
+    // looter never moved and never looted.
+    // Also close in when the corpse is within loot range but well below: IsLootPossible's 3 yd height limit
+    // rejected corpses 6-13 yd away and 4-8 yd down the stairs, and the looter stood still (trace 11-27).
+    if (bot->GetDistance(elemental) > maxLootRange ||
+        (std::fabs(elemental->GetPositionZ() - bot->GetPositionZ()) > 2.5f && bot->GetExactDist2d(elemental) > distFromObject + 0.5f))
         return MoveTo(elemental, distFromObject, MovementPriority::MOVEMENT_FORCED);
+
+    // Group loot gives the corpse to its round-robin winner (a tank in the trace), so the designated looter
+    // was never allowed to loot it. With raid cheats the designated looter takes the loot rights, as a raid's
+    // assigned core looter would.
+    if (botAI->HasCheat(BotCheatMask::raid) && !bot->isAllowedToLoot(elemental) &&
+        elemental->GetLootRecipientGroup() == group && !elemental->loot.isLooted())
+        elemental->loot.roundRobinPlayer = bot->GetGUID();
+
+    LootObject loot(bot, elemental->GetGUID());
+    if (!loot.IsLootPossible(bot))
+    {
+        diag("IsLootPossible=false");
+        return false;
+    }
+    diag("lootable, opening");
+
+    context->GetValue<LootObject>("loot target")->Set(loot);
 
     OpenLootAction open(botAI);
     if (!open.Execute(Event()))
+    {
+        diag("OpenLootAction failed");
         return false;
+    }
 
     bot->SetLootGUID(elemental->GetGUID());
-    constexpr uint8 coreIndex = 0;
-    WorldPacket* packet = new WorldPacket(CMSG_AUTOSTORE_LOOT_ITEM, 1);
-    *packet << coreIndex;
-    bot->GetSession()->QueuePacket(packet);
+
+    // Take the core from the corpse directly. The queued CMSG_AUTOSTORE_LOOT_ITEM (slot 0) was processed after the
+    // bot's own loot handling had released the window: 49 "opening" attempts gave one core (trace 11-27).
+    bool taken = false;
+    for (LootItem& li : elemental->loot.items)
+    {
+        if (li.itemid != ITEM_TAINTED_CORE || li.is_looted)
+            continue;
+        ItemPosCountVec dest;
+        if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_TAINTED_CORE, 1) == EQUIP_ERR_OK)
+        {
+            bot->StoreNewItem(dest, ITEM_TAINTED_CORE, true);
+            li.is_looted = true;
+            if (elemental->loot.unlootedCount)
+                --elemental->loot.unlootedCount;
+            taken = true;
+        }
+        break;
+    }
+    if (!taken)
+    {
+        constexpr uint8 coreIndex = 0;
+        WorldPacket* packet = new WorldPacket(CMSG_AUTOSTORE_LOOT_ITEM, 1);
+        *packet << coreIndex;
+        bot->GetSession()->QueuePacket(packet);
+    }
+    diag(taken ? "core TAKEN" : "core not in loot, sent autostore");
 
     const time_t now = std::time(nullptr);
     lastCoreInInventoryTime.insert_or_assign(bot->GetGUID(), now);
@@ -2223,6 +2373,7 @@ bool LadyVashjPassTheTaintedCoreAction::Execute(Event /*event*/)
             {
                 lastImbueAttempt.insert_or_assign(instanceId, now);
                 botAI->ImbueItem(item, firstCorePasser);
+                RAID_DIAG("playerbots.ssc", "[SSC Vashj core] imbue {} -> {} ({:.1f} yd)", bot->GetName(), firstCorePasser->GetName(), bot->GetExactDist2d(firstCorePasser));
                 lastCoreInInventoryTime.insert_or_assign(bot->GetGUID(), now);
                 ScheduleTransferCoreAfterImbue(botAI, bot, firstCorePasser);
                 return true;
@@ -2239,6 +2390,7 @@ bool LadyVashjPassTheTaintedCoreAction::Execute(Event /*event*/)
             {
                 lastImbueAttempt.insert_or_assign(instanceId, now);
                 botAI->ImbueItem(item, secondCorePasser);
+                RAID_DIAG("playerbots.ssc", "[SSC Vashj core] imbue {} -> {} ({:.1f} yd)", bot->GetName(), secondCorePasser->GetName(), bot->GetExactDist2d(secondCorePasser));
                 lastCoreInInventoryTime.insert_or_assign(bot->GetGUID(), now);
                 ScheduleTransferCoreAfterImbue(botAI, bot, secondCorePasser);
                 return true;
@@ -2256,6 +2408,7 @@ bool LadyVashjPassTheTaintedCoreAction::Execute(Event /*event*/)
             {
                 lastImbueAttempt.insert_or_assign(instanceId, now);
                 botAI->ImbueItem(item, thirdCorePasser);
+                RAID_DIAG("playerbots.ssc", "[SSC Vashj core] imbue {} -> {} ({:.1f} yd)", bot->GetName(), thirdCorePasser->GetName(), bot->GetExactDist2d(thirdCorePasser));
                 lastCoreInInventoryTime.insert_or_assign(bot->GetGUID(), now);
                 ScheduleTransferCoreAfterImbue(botAI, bot, thirdCorePasser);
                 return true;
@@ -2273,6 +2426,7 @@ bool LadyVashjPassTheTaintedCoreAction::Execute(Event /*event*/)
             {
                 lastImbueAttempt.insert_or_assign(instanceId, now);
                 botAI->ImbueItem(item, fourthCorePasser);
+                RAID_DIAG("playerbots.ssc", "[SSC Vashj core] imbue {} -> {} ({:.1f} yd)", bot->GetName(), fourthCorePasser->GetName(), bot->GetExactDist2d(fourthCorePasser));
                 lastCoreInInventoryTime.insert_or_assign(bot->GetGUID(), now);
                 ScheduleTransferCoreAfterImbue(botAI, bot, fourthCorePasser);
                 return true;
@@ -2282,6 +2436,34 @@ bool LadyVashjPassTheTaintedCoreAction::Execute(Event /*event*/)
         // four ever should be, so it should use the Core on the nearest generator
         else if (bot == fourthCorePasser && UseCoreOnNearestGenerator(instanceId))
             return true;
+
+        // Diagnostic: a holder that did nothing this tick (who it is in the chain, whether the next passer is placed).
+        if (RaidDiagEnabled())
+        {
+            static std::mutex m;
+            static std::unordered_map<uint64, uint32> last;
+            uint32 const now = getMSTime();
+            bool emit = false;
+            {
+                std::lock_guard<std::mutex> lock(m);
+                uint32& l = last[bot->GetGUID().GetRawValue()];
+                if (!l || getMSTimeDiff(l, now) >= 2000)
+                {
+                    l = now;
+                    emit = true;
+                }
+            }
+            if (emit)
+            {
+                char const* role = bot == designatedLooter ? "looter" : bot == firstCorePasser ? "passer1" :
+                                   bot == secondCorePasser ? "passer2" : bot == thirdCorePasser ? "passer3" :
+                                   bot == fourthCorePasser ? "passer4" : "NOT IN CHAIN";
+                RAID_DIAG("playerbots.ssc", "[SSC Vashj core] {} holds the core as {}, waiting | next placed: p1 {} p2 {} p3 {} p4 {} | trigger {:.1f} yd",
+                          bot->GetName(), role, IsFirstCorePasserInPosition(firstCorePasser),
+                          IsSecondCorePasserInPosition(secondCorePasser), IsThirdCorePasserInPosition(thirdCorePasser),
+                          IsFourthCorePasserInPosition(fourthCorePasser), bot->GetExactDist2d(closestTrigger));
+            }
+        }
     }
 
     return false;
@@ -2591,6 +2773,16 @@ void LadyVashjPassTheTaintedCoreAction::ScheduleTransferCoreAfterImbue(
         if (!receiverPlayer)
             return;
 
+        // A receiver who died in the 1.5 s since the pass gets nothing; the giver keeps the core. Otherwise a dead
+        // bot held it for the rest of phase 2 and the looter, which waits while anyone holds one, stopped looting
+        // (trace: "transfer Staybearr -> Saviorsoul: receiver alive false", then no core used in 7 minutes).
+        if (!receiverPlayer->IsAlive())
+        {
+            RAID_DIAG("playerbots.ssc", "[SSC Vashj core] transfer -> {} cancelled: receiver dead, giver keeps the core",
+                      receiverPlayer->GetName());
+            return;
+        }
+
         if (!receiverPlayer->HasItemCount(ITEM_TAINTED_CORE, 1, false))
         {
             ItemPosCountVec dest;
@@ -2603,7 +2795,12 @@ void LadyVashjPassTheTaintedCoreAction::ScheduleTransferCoreAfterImbue(
                 receiverPlayer->StoreNewItem(dest, ITEM_TAINTED_CORE, true,
                     Item::GenerateItemRandomPropertyId(ITEM_TAINTED_CORE));
             }
+            RAID_DIAG("playerbots.ssc", "[SSC Vashj core] transfer {} -> {}: store {} (receiver alive {}, giver {})",
+                      giverPlayer ? giverPlayer->GetName() : std::string("gone"), receiverPlayer->GetName(), canStore,
+                      receiverPlayer->IsAlive(), giverPlayer && giverPlayer->HasItemCount(ITEM_TAINTED_CORE, 1, false) ? "still holds" : "has none");
         }
+        else
+            RAID_DIAG("playerbots.ssc", "[SSC Vashj core] transfer -> {}: receiver already holds a core", receiverPlayer->GetName());
 
         if (giverPlayer)
         {
@@ -2619,16 +2816,43 @@ bool LadyVashjPassTheTaintedCoreAction::UseCoreOnNearestGenerator(const uint32 i
     auto const& generators =
         GetAllGeneratorInfosByDbGuids(bot->GetMap(), SHIELD_GENERATOR_DB_GUIDS);
     GeneratorInfo const* nearestGen = GetNearestGeneratorToBot(bot, generators);
+    auto useDiag = [&](std::string const& why)
+    {
+        if (!RaidDiagEnabled() || !bot->HasItemCount(ITEM_TAINTED_CORE, 1, false))
+            return;
+        static std::mutex m;
+        static std::unordered_map<uint64, uint32> last;
+        uint32 const now = getMSTime();
+        {
+            std::lock_guard<std::mutex> lock(m);
+            uint32& l = last[bot->GetGUID().GetRawValue()];
+            if (l && getMSTimeDiff(l, now) < 2000)
+                return;
+            l = now;
+        }
+        RAID_DIAG("playerbots.ssc", "[SSC Vashj core] use by {}: {} (gens {}, nearest {:.1f} yd)", bot->GetName(), why,
+                  generators.size(), nearestGen ? bot->GetExactDist2d(nearestGen->x, nearestGen->y) : -1.0f);
+    };
     if (!nearestGen)
+    {
+        useDiag("no active generator");
         return false;
+    }
 
     GameObject* generator = botAI->GetGameObject(nearestGen->guid);
     if (!generator || bot->GetExactDist2d(generator) > 4.5f)
+    {
+        useDiag(generator ? "out of range" : "generator object not found");
         return false;
+    }
 
     Item* core = bot->GetItemByEntry(ITEM_TAINTED_CORE);
     if (!core || bot->CanUseItem(core) != EQUIP_ERR_OK)
+    {
+        useDiag(Acore::StringFormat("cannot use core ({})", core ? uint32(bot->CanUseItem(core)) : 999u));
         return false;
+    }
+    useDiag("USING core on generator");
 
     if (bot->IsNonMeleeSpellCast(false))
         return false;
@@ -2663,6 +2887,23 @@ bool LadyVashjPassTheTaintedCoreAction::UseCoreOnNearestGenerator(const uint32 i
     packet << generator->GetGUID().WriteAsPacked();
 
     bot->GetSession()->HandleUseItemOpcode(packet);
+
+    // The item's first use spell is 38134 (the player-to-player pass); the generator (a lock-1718 door whose
+    // SmartAI despawns its barrier trigger on any spell hit) needs the item's Opening spell 3366. The packet
+    // path never started a cast (trace: "USING core on generator" every 2 s for minutes, all four generators
+    // still up), so when no cast is running the bot casts Opening on the generator itself and spends the core.
+    if (!bot->IsNonMeleeSpellCast(false) && bot->HasItemCount(ITEM_TAINTED_CORE, 1, false))
+    {
+        constexpr uint32 SPELL_OPENING = 3366;
+        // Cast from the core itself: lock 1718 opens only for its key item as the cast item (without it the
+        // lock check failed and the generator's spell-hit script never ran: "trigger left: yes").
+        SpellCastResult const res = bot->CastSpell(generator, SPELL_OPENING, true, bot->GetItemByEntry(ITEM_TAINTED_CORE));
+        RAID_DIAG("playerbots.ssc", "[SSC Vashj core] {} cast Opening on generator {}: result {} (trigger left: {})", bot->GetName(),
+                  generator->GetSpawnId(), uint32(res),
+                  generator->FindNearestCreature(NPC_WORLD_INVISIBLE_TRIGGER, 10.0f, true) ? "yes" : "no");
+        if (res == SPELL_CAST_OK && bot->HasItemCount(ITEM_TAINTED_CORE, 1, false))
+            bot->DestroyItemCount(ITEM_TAINTED_CORE, 1, true);
+    }
 
     lastImbueAttempt.erase(instanceId);
     auto coreHandlers = GetCoreHandlers(botAI, bot);
