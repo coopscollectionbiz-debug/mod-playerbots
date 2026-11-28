@@ -13,10 +13,14 @@
 
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <list>
 
 #include "AttackAction.h"
 #include "Creature.h"
+#include "GameObject.h"
+#include "Log.h"
+#include "Map.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
@@ -114,22 +118,48 @@ namespace TocValkyr
         return false;
     }
 
-    inline bool CastingVortex(Creature* twin)
+    inline bool CastingNamed(Creature* twin, char const* name)
     {
         if (!twin || !twin->IsAlive())
             return false;
-        Spell* s = twin->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        return s && s->GetSpellInfo()->SpellName[0] && std::strstr(s->GetSpellInfo()->SpellName[0], "Vortex");
+        // Vortex sits in the CHANNELED slot (trace tr-20261128-0852: "Eydis Dark Vortex/66058(ch)"); check both.
+        for (CurrentSpellTypes t : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+            if (Spell* sp = twin->GetCurrentSpell(t))
+                if (sp->GetSpellInfo()->SpellName[0] && std::strcmp(sp->GetSpellInfo()->SpellName[0], name) == 0)
+                    return true;
+        return false;
     }
 
-    // Wanted essence NPC entry, or 0 when the fight is not on.
+    // Wanted essence NPC entry, or 0 when the fight is not on. Either twin can cast Dark Vortex: EVENT_SPECIAL runs on
+    // one twin and has its sister cast it (boss_twin_valkyr.cpp case 1), so checking Eydis alone missed it
+    // (tr-20261128-075941-1: no Dark takes at all, Dark Vortex deaths next to the Dark portal).
     inline uint32 WantedEssence(Player* bot)
     {
         Creature* eydis = bot->FindNearestCreature(EYDIS, 120.0f, true);
         Creature* fjola = bot->FindNearestCreature(FJOLA, 120.0f, true);
         if (!eydis || !fjola || !(eydis->IsInCombat() || fjola->IsInCombat()))
             return 0;
-        return CastingVortex(eydis) ? DARK_ESSENCE_NPC : LIGHT_ESSENCE_NPC;
+        uint32 const want =
+            (CastingNamed(eydis, "Dark Vortex") || CastingNamed(fjola, "Dark Vortex")) ? DARK_ESSENCE_NPC : LIGHT_ESSENCE_NPC;
+        // Diagnostic (tp-20261128-082436-1: 9 Dark Vortex deaths, 0 Dark takes): what the twins are casting.
+        static uint32 lastTrace = 0;
+        if (getMSTimeDiff(lastTrace, getMSTime()) > 2000)
+        {
+            auto cur = [](Creature* c) -> std::string {
+                for (CurrentSpellTypes t : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+                    if (Spell* sp = c->GetCurrentSpell(t))
+                        return std::string(sp->GetSpellInfo()->SpellName[0]) + "/" + std::to_string(sp->GetSpellInfo()->Id) + (t == CURRENT_CHANNELED_SPELL ? "(ch)" : "");
+                return c->HasUnitState(UNIT_STATE_CASTING) ? "casting?" : "-";
+            };
+            std::string const e = cur(eydis), f = cur(fjola);
+            if (e != "-" || f != "-")
+            {
+                lastTrace = getMSTime();
+                LOG_INFO("playerbots", "[ToC Val'kyr cast] Eydis {} | Fjola {} -> want {}", e, f,
+                         want == DARK_ESSENCE_NPC ? "Dark" : "Light");
+            }
+        }
+        return want;
     }
 
     inline bool HasWanted(Player* bot, uint32 npc)
@@ -161,15 +191,66 @@ public:
         Creature* portal = bot->FindNearestCreature(want, 150.0f, true);
         if (!portal)
             return false;
-        if (bot->GetExactDist2d(portal) <= 3.0f)
+        // Casters died to Dark Vortex 8 yd from the Dark portal (tr-20261128-072836-1: Rakkohs, Neastorm, Grootiam;
+        // 5 Vortex ticks, no essence): a cast in progress kept them from moving or clicking. Stop casting, click from 5 yd.
+        if (bot->IsNonMeleeSpellCast(false))
+            bot->InterruptNonMeleeSpells(false);
+        if (bot->GetExactDist2d(portal) <= 5.0f)
         {
             sScriptMgr->OnGossipHello(bot, portal);
+            LOG_INFO("playerbots", "[ToC Val'kyr essence] {} took {} essence ({:.1f}yd from the portal{})", bot->GetName(),
+                     want == TocValkyr::DARK_ESSENCE_NPC ? "Dark" : "Light", bot->GetExactDist2d(portal),
+                     want == TocValkyr::DARK_ESSENCE_NPC ? ", Dark Vortex" : "");
             return true;
         }
         if (!bot->isMoving())
             context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
         return MoveTo(bot->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ(), false,
                       false, false, true, MovementPriority::MOVEMENT_FORCED);
+    }
+};
+
+// Hold beside a Dark portal. tp-20261128-051753-1 run 1 still lost 5 to Dark Vortex: from the arena centre every
+// portal is ~32 yd away and bots were late. The raid (and Eydis, on the main tank) sits 4 yd from Dark essence 1
+// (586.1,117.5), the assist tank keeps Fjola at Light essence 1 (541.0,117.3); switching to Light after the Vortex is
+// not urgent, the Dark one is a few steps away.
+namespace TocValkyr
+{
+    constexpr float RAID_X = 582.5f, RAID_Y = 120.5f, FJOLA_X = 544.5f, FJOLA_Y = 120.5f, HOLD_Z = 394.4f;
+    inline void HoldSpot(Player* bot, float& x, float& y)
+    {
+        bool const at = PlayerbotAI::IsAssistTank(bot);
+        x = at ? FJOLA_X : RAID_X;
+        y = at ? FJOLA_Y : RAID_Y;
+    }
+}
+
+class TocValkyrHoldTrigger : public Trigger
+{
+public:
+    TocValkyrHoldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc valkyr hold") {}
+    bool IsActive() override
+    {
+        if (!TocValkyr::WantedEssence(bot))
+            return false;
+        float x, y;
+        TocValkyr::HoldSpot(bot, x, y);
+        return bot->GetExactDist2d(x, y) > 9.0f;
+    }
+};
+
+class TocValkyrHoldAction : public MovementAction
+{
+public:
+    TocValkyrHoldAction(PlayerbotAI* botAI) : MovementAction(botAI, "toc valkyr hold") {}
+    bool Execute(Event /*event*/) override
+    {
+        float x, y;
+        TocValkyr::HoldSpot(bot, x, y);
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        return MoveTo(bot->GetMapId(), x + frand(-3.0f, 3.0f), y + frand(-3.0f, 3.0f), TocValkyr::HOLD_Z, false, false,
+                      false, false, MovementPriority::MOVEMENT_COMBAT);
     }
 };
 
@@ -199,6 +280,169 @@ public:
     }
 };
 
+// Anub'arak floor collapse. EVENT_SCENE_409 sets the Argent Coliseum Floor (GO 195527) to GO_DESTRUCTIBLE_DAMAGED.
+// A player's client then falls through it; a server-moved bot keeps standing at the arena's z ~394 (11-28 stalls).
+// Ordinary bot raids: a bot above the broken floor drops to the ground below, as a client would.
+class TocFloorCollapseTrigger : public Trigger
+{
+public:
+    TocFloorCollapseTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc floor collapse") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649 || bot->GetPositionZ() < 380.0f || !bot->IsAlive())
+            return false;
+        GameObject* floor = bot->FindNearestGameObject(195527, 120.0f);
+        return floor && floor->GetDestructibleState() == GO_DESTRUCTIBLE_DAMAGED && bot->GetExactDist2d(563.5f, 140.0f) < 80.0f;
+    }
+};
+
+class TocFloorCollapseAction : public Action
+{
+public:
+    TocFloorCollapseAction(PlayerbotAI* botAI) : Action(botAI, "toc floor collapse") {}
+    bool Execute(Event /*event*/) override
+    {
+        // The raid waits at Barrett, on the arena's edge (59 yd from the centre); falling straight down there landed on a
+        // ledge at z 172.5 (tr-20261128-064119-1), and walking to the centre over the broken floor is refused
+        // (MoveTo FAILED x100, tr-20261128-065558-1). Drop through the middle of the arena instead.
+        bool const central = bot->GetExactDist2d(563.5f, 140.0f) <= 12.0f;
+        float const x = central ? bot->GetPositionX() : 563.5f + frand(-6.0f, 6.0f);
+        float const y = central ? bot->GetPositionY() : 140.0f + frand(-6.0f, 6.0f);
+        float const z = bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, 300.0f, true, 200.0f);
+        if (z < 100.0f || z > 200.0f)
+        {
+            static uint32 lastLog = 0;
+            if (getMSTimeDiff(lastLog, getMSTime()) > 5000)
+            {
+                lastLog = getMSTime();
+                LOG_INFO("playerbots", "[ToC floor] {} above the broken floor at {:.1f},{:.1f},{:.1f}: no chamber ground below (height {:.1f})",
+                         bot->GetName(), x, y, bot->GetPositionZ(), z);
+            }
+            return false;
+        }
+        bot->NearTeleportTo(x, y, z + 0.5f, bot->GetOrientation());
+        LOG_INFO("playerbots", "[ToC floor] {} fell through the collapsed floor to {:.1f},{:.1f},{:.1f}", bot->GetName(), x, y, z);
+        return true;
+    }
+};
+
+// Anub'arak (34564) submerge phase. Pursuing Spikes (NPC 34660) chase one marked player (aura 67574) and cast Impale
+// (65919, 6 yd) around themselves; they fail only when a grounded Frost Sphere (34606, NOT_SELECTABLE after its
+// "death": permafrost) is within 8 yd (spell_pursuing_spikes_aura). First fight (tr-20261128-072141-1): Impale 11 of 12
+// deaths. Marked bot: stand on a grounded sphere, else kite. Others: stay out of 9 yd of a spike. Ranged DPS: keep two
+// spheres grounded.
+namespace TocAnub
+{
+    constexpr uint32 ANUB = 34564, SPIKE = 34660, SPHERE = 34606, MARK = 67574;
+
+    inline Creature* GroundedSphere(Player* bot, float range)
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, SPHERE, range);
+        Creature* best = nullptr;
+        for (Creature* c : l)
+            if (c->IsAlive() && c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && (!best || bot->GetExactDist2d(c) < bot->GetExactDist2d(best)))
+                best = c;
+        return best;
+    }
+
+    inline Creature* NearSpike(Player* bot, float range)
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, SPIKE, range);
+        for (Creature* c : l)
+            if (c->IsAlive())
+                return c;
+        return nullptr;
+    }
+}
+
+class TocAnubSpikeTrigger : public Trigger
+{
+public:
+    TocAnubSpikeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub spikes") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649)
+            return false;
+        if (bot->HasAura(TocAnub::MARK))
+        {
+            Creature* sphere = TocAnub::GroundedSphere(bot, 100.0f);
+            return !sphere || bot->GetExactDist2d(sphere) > 2.5f;
+        }
+        return TocAnub::NearSpike(bot, 9.0f) != nullptr;
+    }
+};
+
+class TocAnubSpikeAction : public MovementAction
+{
+public:
+    TocAnubSpikeAction(PlayerbotAI* botAI) : MovementAction(botAI, "toc anub spikes") {}
+    bool Execute(Event /*event*/) override
+    {
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        Creature* spike = TocAnub::NearSpike(bot, 60.0f);
+        if (bot->HasAura(TocAnub::MARK))
+        {
+            if (Creature* sphere = TocAnub::GroundedSphere(bot, 100.0f))
+            {
+                static uint32 lastLog = 0;
+                if (getMSTimeDiff(lastLog, getMSTime()) > 3000)
+                {
+                    lastLog = getMSTime();
+                    LOG_INFO("playerbots", "[ToC Anub spikes] {} marked: running to grounded sphere {:.1f}yd (spike {:.1f}yd)",
+                             bot->GetName(), bot->GetExactDist2d(sphere), spike ? bot->GetExactDist2d(spike) : -1.0f);
+                }
+                return MoveTo(bot->GetMapId(), sphere->GetPositionX(), sphere->GetPositionY(), sphere->GetPositionZ(), false,
+                              false, false, true, MovementPriority::MOVEMENT_FORCED);
+            }
+            return spike && MoveAway(spike, 20.0f, true);
+        }
+        return spike && MoveAway(spike, 12.0f, true);
+    }
+};
+
+class TocAnubSphereTrigger : public Trigger
+{
+public:
+    TocAnubSphereTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub spheres") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649 || !botAI->IsRangedDps(bot) || !bot->FindNearestCreature(TocAnub::ANUB, 120.0f, true))
+            return false;
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, TocAnub::SPHERE, 80.0f);
+        uint32 grounded = 0;
+        bool target = false;
+        for (Creature* c : l)
+            if (c->IsAlive())
+            {
+                if (c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+                    ++grounded;
+                else if (bot->GetExactDist(c) < 40.0f)
+                    target = true;
+            }
+        Unit* cur = botAI->GetUnit(bot->GetTarget());
+        return grounded < 2 && target && (!cur || cur->GetEntry() != TocAnub::SPHERE);
+    }
+};
+
+class TocAnubSphereAction : public AttackAction
+{
+public:
+    TocAnubSphereAction(PlayerbotAI* botAI) : AttackAction(botAI, "toc anub spheres") {}
+    bool Execute(Event /*event*/) override
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, TocAnub::SPHERE, 40.0f);
+        for (Creature* c : l)
+            if (c->IsAlive() && !c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+                return Attack(c);
+        return false;
+    }
+};
+
 class RaidTocStrategy : public Strategy
 {
 public:
@@ -207,9 +451,13 @@ public:
     void InitTriggers(std::vector<TriggerNode*>& triggers) override
     {
         triggers.push_back(new TriggerNode("toc fire bomb", { NextAction("toc fire bomb", ACTION_EMERGENCY + 2) }));
+        triggers.push_back(new TriggerNode("toc anub spikes", { NextAction("toc anub spikes", ACTION_EMERGENCY + 5) }));
+        triggers.push_back(new TriggerNode("toc anub spheres", { NextAction("toc anub spheres", ACTION_RAID + 1) }));
+        triggers.push_back(new TriggerNode("toc floor collapse", { NextAction("toc floor collapse", ACTION_EMERGENCY + 9) }));
         triggers.push_back(
             new TriggerNode("toc valkyr essence", { NextAction("toc valkyr essence", ACTION_EMERGENCY + 3) }));
         triggers.push_back(new TriggerNode("toc valkyr target", { NextAction("toc valkyr target", ACTION_RAID + 1) }));
+        triggers.push_back(new TriggerNode("toc valkyr hold", { NextAction("toc valkyr hold", ACTION_RAID + 2) }));
     }
 };
 
@@ -221,12 +469,20 @@ public:
         creators["toc fire bomb"] = &RaidTocTriggerContext::fire_bomb;
         creators["toc valkyr essence"] = &RaidTocTriggerContext::essence;
         creators["toc valkyr target"] = &RaidTocTriggerContext::target;
+        creators["toc valkyr hold"] = &RaidTocTriggerContext::hold;
+        creators["toc floor collapse"] = &RaidTocTriggerContext::floor;
+        creators["toc anub spikes"] = &RaidTocTriggerContext::spikes;
+        creators["toc anub spheres"] = &RaidTocTriggerContext::spheres;
     }
 
 private:
     static Trigger* fire_bomb(PlayerbotAI* ai) { return new TocFireBombTrigger(ai); }
     static Trigger* essence(PlayerbotAI* ai) { return new TocValkyrEssenceTrigger(ai); }
     static Trigger* target(PlayerbotAI* ai) { return new TocValkyrTargetTrigger(ai); }
+    static Trigger* hold(PlayerbotAI* ai) { return new TocValkyrHoldTrigger(ai); }
+    static Trigger* floor(PlayerbotAI* ai) { return new TocFloorCollapseTrigger(ai); }
+    static Trigger* spikes(PlayerbotAI* ai) { return new TocAnubSpikeTrigger(ai); }
+    static Trigger* spheres(PlayerbotAI* ai) { return new TocAnubSphereTrigger(ai); }
 };
 
 class RaidTocActionContext : public NamedObjectContext<Action>
@@ -237,12 +493,20 @@ public:
         creators["toc fire bomb"] = &RaidTocActionContext::fire_bomb;
         creators["toc valkyr essence"] = &RaidTocActionContext::essence;
         creators["toc valkyr target"] = &RaidTocActionContext::target;
+        creators["toc valkyr hold"] = &RaidTocActionContext::hold;
+        creators["toc floor collapse"] = &RaidTocActionContext::floor;
+        creators["toc anub spikes"] = &RaidTocActionContext::spikes;
+        creators["toc anub spheres"] = &RaidTocActionContext::spheres;
     }
 
 private:
     static Action* fire_bomb(PlayerbotAI* ai) { return new TocFireBombAction(ai); }
     static Action* essence(PlayerbotAI* ai) { return new TocValkyrEssenceAction(ai); }
     static Action* target(PlayerbotAI* ai) { return new TocValkyrTargetAction(ai); }
+    static Action* hold(PlayerbotAI* ai) { return new TocValkyrHoldAction(ai); }
+    static Action* floor(PlayerbotAI* ai) { return new TocFloorCollapseAction(ai); }
+    static Action* spikes(PlayerbotAI* ai) { return new TocAnubSpikeAction(ai); }
+    static Action* spheres(PlayerbotAI* ai) { return new TocAnubSphereAction(ai); }
 };
 
 #endif
