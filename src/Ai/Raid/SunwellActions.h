@@ -583,7 +583,14 @@ namespace SunwellFelmyst
     inline Creature* Boss(Player* bot)
     {
         Creature* f = bot->FindNearestCreature(kFelmyst, 200.0f, true);
-        return f && f->IsInCombat() ? f : nullptr;
+        // Also while airborne: in the air phase she can be out of combat (DC state trace "combat false ... flying true"),
+        // which switched off the vapor and Deep Breath handling entirely (tr-20261128-114238-3: 0 air traces, 11 vapor
+        // deaths). Only once the raid has engaged her (bot in combat or she is above the ground).
+        if (!f)
+            return nullptr;
+        if (f->IsInCombat())
+            return f;
+        return (f->GetPositionZ() > 30.0f && (bot->IsInCombat() || f->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY))) ? f : nullptr;
     }
 
     inline void Hazards(Player* bot, std::list<Creature*>& out)
@@ -678,6 +685,20 @@ public:
         if (!f)
             return false;
         float const lx = SunwellFelmyst::BreathLaneX(f);
+        // Air-phase trace (tr-20261128-105153-3: Fog charms happened but the breath action never fired).
+        if (f->GetPositionZ() > 35.0f)
+        {
+            static uint32 lastTrace = 0;
+            if (getMSTimeDiff(lastTrace, getMSTime()) > 2000)
+            {
+                lastTrace = getMSTime();
+                LOG_INFO("playerbots", "[SWP Felmyst air] at {:.1f},{:.1f},{:.1f} gravityOff {} canFly {} flying {} burst {} -> lane {:.0f} | {} x {:.1f}",
+                         f->GetPositionX(), f->GetPositionY(), f->GetPositionZ(),
+                         f->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY), f->HasUnitMovementFlag(MOVEMENTFLAG_CAN_FLY),
+                         f->HasUnitMovementFlag(MOVEMENTFLAG_FLYING), f->HasAura(SunwellFelmyst::SPELL_SPEED_BURST), lx,
+                         bot->GetName(), bot->GetPositionX());
+            }
+        }
         return lx != 0.0f && std::fabs(bot->GetPositionX() - lx) < 15.0f;
     }
 };
@@ -704,6 +725,9 @@ public:
         if (best == 0.0f)
             return false;
         SunwellFelmyst::ClearStaleMoveWait(bot, context);
+        // 3 of 4 breath moves were refused mid-cast (tr-20261128-115315-1); the breath kills, the cast does not matter.
+        if (bot->IsNonMeleeSpellCast(false))
+            bot->InterruptNonMeleeSpells(false);
         // Spread along y a little by GUID so the raid does not stack in one spot.
         float const y = bot->GetPositionY() + (float(bot->GetGUID().GetCounter() % 5) - 2.0f) * 2.0f;
         bool const moved = MoveTo(bot->GetMapId(), best, y, bot->GetPositionZ(), false, false, false, false,
