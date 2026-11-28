@@ -25,6 +25,7 @@
 #include "Creature.h"
 #include "GameObject.h"
 #include "Group.h"
+#include "Log.h"
 #include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "NamedObjectContext.h"
@@ -705,8 +706,341 @@ public:
         SunwellFelmyst::ClearStaleMoveWait(bot, context);
         // Spread along y a little by GUID so the raid does not stack in one spot.
         float const y = bot->GetPositionY() + (float(bot->GetGUID().GetCounter() % 5) - 2.0f) * 2.0f;
-        return MoveTo(bot->GetMapId(), best, y, bot->GetPositionZ(), false, false, false, false,
-                      MovementPriority::MOVEMENT_FORCED);
+        bool const moved = MoveTo(bot->GetMapId(), best, y, bot->GetPositionZ(), false, false, false, false,
+                                  MovementPriority::MOVEMENT_FORCED);
+        // Deep Breath lane trace (brief 11-28): breath lane, bot lane, chosen lane, move result.
+        static std::unordered_map<uint64, uint32> lastTrace;
+        uint32& t = lastTrace[bot->GetGUID().GetRawValue()];
+        if (getMSTimeDiff(t, getMSTime()) > 2000)
+        {
+            t = getMSTime();
+            LOG_INFO("playerbots", "[SWP Felmyst breath] {} breath lane x {:.0f}, bot x {:.1f} -> lane x {:.0f} ({:.1f}yd): {}",
+                     bot->GetName(), lx, bot->GetPositionX(), best, std::fabs(best - bot->GetPositionX()),
+                     moved ? "moving" : "move refused");
+        }
+        return moved;
+    }
+};
+
+// M'uru (25741). The local core's npc_dark_fiend is unkillable by damage (DamageTaken leaves 1%) and despawns as soon
+// as its Dark Fiend aura 45934 (Magic, dispel type 1) is gone; reaching its victim (2 yd) casts 45944 (5k + DoT,
+// 50 yd). There was no playerbots M'uru strategy at all, so nobody dispelled (ledger 11-23). Offensive dispel by
+// priests (Dispel Magic), shamans (Purge) and mages (Spellsteal) within 30 yd; the fiend's victim kites it (speed 0.43).
+namespace SunwellMuru
+{
+    constexpr uint32 DARK_FIEND = 25744, FIEND_AURA = 45934;
+
+    inline char const* DispelSpell(Player* bot)
+    {
+        switch (bot->getClass())
+        {
+            case CLASS_PRIEST: return "dispel magic";
+            case CLASS_SHAMAN: return "purge";
+            case CLASS_MAGE: return "spellsteal";
+            default: return nullptr;
+        }
+    }
+
+    inline void Fiends(Player* bot, std::list<Creature*>& out)
+    {
+        bot->GetCreatureListWithEntryInGrid(out, DARK_FIEND, 40.0f);
+        out.remove_if([](Creature* c) { return !c->IsAlive() || !c->HasAura(FIEND_AURA); });
+    }
+}
+
+// Felmyst Fog of Corruption (charm 45717 / 45726): charmed bots killed healers (11-27). Friendly handling: healers and
+// ranged keep 20 yd from a charmed ally (they are not attacked; the charm ends on its own / on Felmyst landing).
+namespace SunwellFelmyst
+{
+    inline Player* CharmedAllyNear(Player* bot, float range)
+    {
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                    if (m != bot && m->IsAlive() && (m->HasAura(45717) || m->HasAura(45726)) && bot->GetExactDist(m) < range)
+                        return m;
+        return nullptr;
+    }
+}
+
+class FelmystCharmedAllyTrigger : public Trigger
+{
+public:
+    FelmystCharmedAllyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "felmyst charmed ally") {}
+    bool IsActive() override
+    {
+        if (bot->HasAura(45717) || bot->HasAura(45726) || PlayerbotAI::IsTank(bot) || !SunwellFelmyst::Boss(bot))
+            return false;
+        return (botAI->IsHeal(bot) || botAI->IsRanged(bot)) && SunwellFelmyst::CharmedAllyNear(bot, 18.0f);
+    }
+};
+
+class FelmystCharmedAllyAction : public MovementAction
+{
+public:
+    FelmystCharmedAllyAction(PlayerbotAI* botAI) : MovementAction(botAI, "felmyst charmed ally") {}
+    bool Execute(Event /*event*/) override
+    {
+        Player* c = SunwellFelmyst::CharmedAllyNear(bot, 18.0f);
+        if (!c)
+            return false;
+        SunwellFelmyst::ClearStaleMoveWait(bot, context);
+        bool const moved = MoveAway(c, 20.0f, true);
+        LOG_INFO("playerbots", "[SWP Felmyst charm] {} ({}) {:.1f}yd from charmed {} -> {}", bot->GetName(),
+                 botAI->IsHeal(bot) ? "healer" : "ranged", bot->GetExactDist(c), c->GetName(), moved ? "moving away" : "move refused");
+        return moved;
+    }
+};
+
+class MuruDarkFiendTrigger : public Trigger
+{
+public:
+    MuruDarkFiendTrigger(PlayerbotAI* botAI) : Trigger(botAI, "muru dark fiend") {}
+    bool IsActive() override
+    {
+        std::list<Creature*> f;
+        SunwellMuru::Fiends(bot, f);
+        for (Creature* c : f)
+            if (c->GetVictim() == bot || (SunwellMuru::DispelSpell(bot) && bot->GetExactDist(c) <= 30.0f))
+                return true;
+        return false;
+    }
+};
+
+class MuruDarkFiendAction : public MovementAction
+{
+public:
+    MuruDarkFiendAction(PlayerbotAI* botAI) : MovementAction(botAI, "muru dark fiend") {}
+    bool Execute(Event /*event*/) override
+    {
+        std::list<Creature*> f;
+        SunwellMuru::Fiends(bot, f);
+        if (f.empty())
+            return false;
+        // Hunted: keep away (it is slow), dispellers handle it.
+        for (Creature* c : f)
+            if (c->GetVictim() == bot && bot->GetExactDist(c) < 15.0f)
+            {
+                if (!bot->isMoving())
+                    context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+                bool const moved = MoveAway(c, 15.0f, true);
+                LOG_INFO("playerbots", "[SWP M'uru fiend] {} kiting fiend {} at {:.1f}yd -> {}", bot->GetName(),
+                         c->GetGUID().GetCounter(), bot->GetExactDist(c), moved ? "moving" : "move refused");
+                return moved;
+            }
+        char const* spell = SunwellMuru::DispelSpell(bot);
+        if (!spell)
+            return false;
+        f.sort([this](Creature* a, Creature* b) { return a->GetExactDist(bot) < b->GetExactDist(bot); });
+        for (Creature* c : f)
+        {
+            if (bot->GetExactDist(c) > 30.0f)
+                continue;
+            // 11-28 trace (tr-20261128-100653-1): 87 of 193 attempts were "can true, cast false" - the bot was mid-cast.
+            // A Fiend reaching its victim costs the raid more than any cast, so interrupt first.
+            if (bot->IsNonMeleeSpellCast(false))
+                bot->InterruptNonMeleeSpells(false);
+            bool const can = botAI->CanCastSpell(spell, c);
+            bool const cast = can && botAI->CastSpell(spell, c);
+            LOG_INFO("playerbots", "[SWP M'uru fiend] {} {} on fiend {} at {:.1f}yd (victim {} {:.1f}yd): can {} cast {}",
+                     bot->GetName(), spell, c->GetGUID().GetCounter(), bot->GetExactDist(c),
+                     c->GetVictim() ? c->GetVictim()->GetName() : std::string("-"),
+                     c->GetVictim() ? c->GetExactDist(c->GetVictim()) : -1.0f, can, cast);
+            if (cast)
+                return true;
+        }
+        return false;
+    }
+};
+
+// Kil'jaeden (25315) Darkness of a Thousand Souls (46605: 8 s aura on KJ, removal casts 45657 on the whole raid).
+// Prototype: one assigned bot uses an empowered Orb of the Blue Flight (GO 187869/188114-6, goober spell 45833 ->
+// summons and possesses Blue Drake 25653 for 120 s, 45839), casts the drake's Shield of the Blue (45848: 12 yd
+// persistent area, 5 s, damage taken reduced) in the last 4 s of Darkness, and the raid stacks on the drake while
+// Darkness is up. Assignment: the first alive ranged DPS in group order that is not already possessing; if the
+// controller dies or the drake expires, the next empowered orb goes to the next eligible bot.
+namespace SunwellKj
+{
+    constexpr uint32 KILJAEDEN = 25315, DRAKE = 25653, DARKNESS = 46605, SHIELD = 45848;
+    constexpr uint32 ORBS[] = { 187869, 188114, 188115, 188116 };
+
+    inline Creature* Kj(Player* bot) { return bot->FindNearestCreature(KILJAEDEN, 120.0f, true); }
+
+    inline Player* OrbUser(Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return nullptr;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* m = ref->GetSource())
+                if (m->IsAlive() && m->GetMapId() == bot->GetMapId() && !PlayerbotAI::IsTank(m) && !PlayerbotAI::IsHeal(m) &&
+                    PlayerbotAI::IsRanged(m))
+                    return m;
+        return nullptr;
+    }
+
+    inline GameObject* EmpoweredOrb(Player* bot)
+    {
+        GameObject* best = nullptr;
+        for (uint32 e : ORBS)
+            if (GameObject* go = bot->FindNearestGameObject(e, 120.0f))
+                if (!go->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) && (!best || bot->GetExactDist(go) < bot->GetExactDist(best)))
+                    best = go;
+        return best;
+    }
+
+    inline Creature* RaidDrake(Player* bot)
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, DRAKE, 120.0f);
+        for (Creature* c : l)
+            if (c->IsAlive() && c->GetCharmerGUID() && c->GetCharmer() && c->GetCharmer()->IsInRaidWith(bot))
+                return c;
+        return nullptr;
+    }
+
+    inline int32 DarknessRemainingMs(Creature* kj)
+    {
+        Aura* a = kj ? kj->GetAura(DARKNESS) : nullptr;
+        return a ? a->GetDuration() : -1;
+    }
+}
+
+class KjOrbTrigger : public Trigger
+{
+public:
+    KjOrbTrigger(PlayerbotAI* botAI) : Trigger(botAI, "kj orb") {}
+    bool IsActive() override
+    {
+        Creature* kj = SunwellKj::Kj(bot);
+        return kj && kj->IsInCombat() && SunwellKj::OrbUser(bot) == bot && !bot->GetCharmGUID() &&
+               !SunwellKj::RaidDrake(bot) && SunwellKj::EmpoweredOrb(bot);
+    }
+};
+
+class KjOrbAction : public MovementAction
+{
+public:
+    KjOrbAction(PlayerbotAI* botAI) : MovementAction(botAI, "kj orb") {}
+    bool Execute(Event /*event*/) override
+    {
+        GameObject* orb = SunwellKj::EmpoweredOrb(bot);
+        if (!orb)
+            return false;
+        if (bot->GetExactDist(orb) > 4.0f)
+        {
+            if (!bot->isMoving())
+                context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+            return MoveTo(bot->GetMapId(), orb->GetPositionX(), orb->GetPositionY(), orb->GetPositionZ(), false, false,
+                          false, true, MovementPriority::MOVEMENT_FORCED);
+        }
+        orb->Use(bot);
+        Unit* charm = bot->GetCharm();
+        LOG_INFO("playerbots", "[SWP KJ orb] {} used orb {} -> charm {} (Darkness {} ms)", bot->GetName(), orb->GetEntry(),
+                 charm ? charm->GetEntry() : 0u, SunwellKj::DarknessRemainingMs(SunwellKj::Kj(bot)));
+        return true;
+    }
+};
+
+class KjShieldTrigger : public Trigger
+{
+public:
+    KjShieldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "kj shield") {}
+    bool IsActive() override
+    {
+        Unit* charm = bot->GetCharm();
+        if (!charm || charm->GetEntry() != SunwellKj::DRAKE)
+            return false;
+        // Active the whole time the drake is possessed: park it on the main tank so it is already with the raid when
+        // Darkness starts (tr-20261128-102500-1: 61 yd away at the first Darkness -> 1/20 covered; parked -> 8/8).
+        return !charm->HasUnitState(UNIT_STATE_CASTING);
+    }
+};
+
+class KjShieldAction : public Action
+{
+public:
+    KjShieldAction(PlayerbotAI* botAI) : Action(botAI, "kj shield") {}
+    bool Execute(Event /*event*/) override
+    {
+        Unit* charm = bot->GetCharm();
+        if (!charm)
+            return false;
+        // Bring the shield to the raid (tr-20261128-101329-2: the one in-time Shield of the Blue had 0 raid inside
+        // 12 yd; walking 20+ bots to the drake inside the 8 s window does not work). The raid is around the main tank.
+        // Park on the controller's own body: a possessing player's body stays at the orb, and the controller died
+        // outside a shield parked on the tank (tr-20261128-103054-1: Tianshu dead at 66%, no drake for the next
+        // Darkness, 14 deaths). The raid comes to the drake when Darkness starts.
+        Player* mt = bot;
+        int32 const leftNow = SunwellKj::DarknessRemainingMs(SunwellKj::Kj(bot));
+        if (mt && charm->GetExactDist2d(mt) > 3.0f)
+        {
+            charm->GetMotionMaster()->MovePoint(0, mt->GetPositionX(), mt->GetPositionY(), mt->GetPositionZ() + 2.0f);
+            static std::unordered_map<uint64, uint32> lastMoveLog;
+            uint32& lm = lastMoveLog[charm->GetGUID().GetRawValue()];
+            if (getMSTimeDiff(lm, getMSTime()) > 2000)
+            {
+                lm = getMSTime();
+                LOG_INFO("playerbots", "[SWP KJ shield] {} flying drake to {} ({:.1f}yd, drake z {:.1f} vs {:.1f}), Darkness {} ms",
+                         bot->GetName(), mt->GetName(), charm->GetExactDist2d(mt), charm->GetPositionZ(), mt->GetPositionZ(), leftNow);
+            }
+            if (leftNow < 0 || leftNow > 4000)
+                return true;
+        }
+        if (leftNow < 0 || leftNow > 4000)
+            return false;
+        static std::unordered_map<uint64, uint32> lastCast;
+        uint32& last = lastCast[charm->GetGUID().GetRawValue()];
+        uint32 const now = getMSTime();
+        if (last && getMSTimeDiff(last, now) < 6000)
+            return false;
+        SpellCastResult const r = charm->CastSpell(charm, SunwellKj::SHIELD, false);
+        if (r == SPELL_CAST_OK)
+            last = now;
+        uint32 inside = 0, total = 0;
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                    if (m->IsAlive() && m != bot)
+                    {
+                        ++total;
+                        inside += m->GetExactDist(charm) <= 12.0f;
+                    }
+        LOG_INFO("playerbots", "[SWP KJ shield] {} drake cast Shield of the Blue: result {} (Darkness {} ms left), {}/{} raid within 12 yd",
+                 bot->GetName(), uint32(r), SunwellKj::DarknessRemainingMs(SunwellKj::Kj(bot)), inside, total);
+        return r == SPELL_CAST_OK;
+    }
+};
+
+class KjStackTrigger : public Trigger
+{
+public:
+    KjStackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "kj stack on drake") {}
+    bool IsActive() override
+    {
+        if (bot->GetCharmGUID())
+            return false;
+        Creature* drake = SunwellKj::RaidDrake(bot);
+        return drake && SunwellKj::DarknessRemainingMs(SunwellKj::Kj(bot)) >= 0 && bot->GetExactDist2d(drake) > 6.0f;
+    }
+};
+
+class KjStackAction : public MovementAction
+{
+public:
+    KjStackAction(PlayerbotAI* botAI) : MovementAction(botAI, "kj stack on drake") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* drake = SunwellKj::RaidDrake(bot);
+        if (!drake)
+            return false;
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        float const a = frand(0.0f, 2.0f * float(M_PI)), r = frand(1.0f, 4.0f);
+        float const x = drake->GetPositionX() + r * std::cos(a), y = drake->GetPositionY() + r * std::sin(a);
+        float z = bot->GetPositionZ();
+        bot->UpdateAllowedPositionZ(x, y, z);
+        return MoveTo(bot->GetMapId(), x, y, z, false, false, false, false, MovementPriority::MOVEMENT_FORCED);
     }
 };
 
@@ -725,6 +1059,11 @@ public:
         creators["kalecgos hold dps"] = &RaidSunwellTriggerContext::kalec_hold;
         creators["felmyst vapor"] = &RaidSunwellTriggerContext::felmyst_vapor;
         creators["felmyst deep breath"] = &RaidSunwellTriggerContext::felmyst_breath;
+        creators["muru dark fiend"] = &RaidSunwellTriggerContext::muru_fiend;
+        creators["felmyst charmed ally"] = &RaidSunwellTriggerContext::felmyst_charm;
+        creators["kj orb"] = &RaidSunwellTriggerContext::kj_orb;
+        creators["kj shield"] = &RaidSunwellTriggerContext::kj_shield;
+        creators["kj stack on drake"] = &RaidSunwellTriggerContext::kj_stack;
     }
 
 private:
@@ -738,6 +1077,11 @@ private:
     static Trigger* kalec_hold(PlayerbotAI* ai) { return new KalecgosHoldDpsTrigger(ai); }
     static Trigger* felmyst_vapor(PlayerbotAI* ai) { return new FelmystVaporTrigger(ai); }
     static Trigger* felmyst_breath(PlayerbotAI* ai) { return new FelmystDeepBreathTrigger(ai); }
+    static Trigger* muru_fiend(PlayerbotAI* ai) { return new MuruDarkFiendTrigger(ai); }
+    static Trigger* felmyst_charm(PlayerbotAI* ai) { return new FelmystCharmedAllyTrigger(ai); }
+    static Trigger* kj_orb(PlayerbotAI* ai) { return new KjOrbTrigger(ai); }
+    static Trigger* kj_shield(PlayerbotAI* ai) { return new KjShieldTrigger(ai); }
+    static Trigger* kj_stack(PlayerbotAI* ai) { return new KjStackTrigger(ai); }
 };
 
 class RaidSunwellActionContext : public NamedObjectContext<Action>
@@ -755,6 +1099,11 @@ public:
         creators["kalecgos hold dps"] = &RaidSunwellActionContext::kalec_hold;
         creators["felmyst vapor"] = &RaidSunwellActionContext::felmyst_vapor;
         creators["felmyst deep breath"] = &RaidSunwellActionContext::felmyst_breath;
+        creators["muru dark fiend"] = &RaidSunwellActionContext::muru_fiend;
+        creators["felmyst charmed ally"] = &RaidSunwellActionContext::felmyst_charm;
+        creators["kj orb"] = &RaidSunwellActionContext::kj_orb;
+        creators["kj shield"] = &RaidSunwellActionContext::kj_shield;
+        creators["kj stack on drake"] = &RaidSunwellActionContext::kj_stack;
     }
 
 private:
@@ -768,6 +1117,11 @@ private:
     static Action* kalec_hold(PlayerbotAI* ai) { return new KalecgosHoldDpsAction(ai); }
     static Action* felmyst_vapor(PlayerbotAI* ai) { return new FelmystVaporAction(ai); }
     static Action* felmyst_breath(PlayerbotAI* ai) { return new FelmystDeepBreathAction(ai); }
+    static Action* muru_fiend(PlayerbotAI* ai) { return new MuruDarkFiendAction(ai); }
+    static Action* felmyst_charm(PlayerbotAI* ai) { return new FelmystCharmedAllyAction(ai); }
+    static Action* kj_orb(PlayerbotAI* ai) { return new KjOrbAction(ai); }
+    static Action* kj_shield(PlayerbotAI* ai) { return new KjShieldAction(ai); }
+    static Action* kj_stack(PlayerbotAI* ai) { return new KjStackAction(ai); }
 };
 
 #endif

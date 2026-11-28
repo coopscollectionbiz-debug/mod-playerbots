@@ -39,6 +39,11 @@ public:
         // Felmyst air phase: out of Demonic Vapor clouds; sideways out of a Deep Breath lane.
         triggers.push_back(new TriggerNode("felmyst deep breath", { NextAction("felmyst deep breath", ACTION_EMERGENCY + 6) }));
         triggers.push_back(new TriggerNode("felmyst vapor", { NextAction("felmyst vapor", ACTION_EMERGENCY + 5) }));
+        triggers.push_back(new TriggerNode("felmyst charmed ally", { NextAction("felmyst charmed ally", ACTION_EMERGENCY + 3) }));
+        triggers.push_back(new TriggerNode("muru dark fiend", { NextAction("muru dark fiend", ACTION_EMERGENCY + 4) }));
+        triggers.push_back(new TriggerNode("kj shield", { NextAction("kj shield", ACTION_EMERGENCY + 8) }));
+        triggers.push_back(new TriggerNode("kj stack on drake", { NextAction("kj stack on drake", ACTION_EMERGENCY + 7) }));
+        triggers.push_back(new TriggerNode("kj orb", { NextAction("kj orb", ACTION_RAID + 5) }));
     }
 };
 
