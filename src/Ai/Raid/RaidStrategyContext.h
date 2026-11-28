@@ -25,6 +25,7 @@
 #include "SSCStrategy.h"
 #include "Strategy.h"
 #include "SunwellStrategy.h"
+#include "TocRaidStrategy.h"
 #include "TKStrategy.h"
 #include "UldStrategy.h"
 #include "VoAStrategy.h"
@@ -58,6 +59,7 @@ public:
         creators["icc"] = &RaidStrategyContext::icc;
         creators["rs"] = &RaidStrategyContext::rs;
         creators["sunwell"] = &RaidStrategyContext::sunwell;
+        creators["totc"] = &RaidStrategyContext::totc;
     }
 
 private:
@@ -83,6 +85,7 @@ private:
     static Strategy* icc(PlayerbotAI* botAI) { return new RaidIccStrategy(botAI); }
     static Strategy* rs(PlayerbotAI* botAI) { return new RaidRsStrategy(botAI); }
     static Strategy* sunwell(PlayerbotAI* botAI) { return new RaidSunwellStrategy(botAI); }
+    static Strategy* totc(PlayerbotAI* botAI) { return new RaidTocStrategy(botAI); }
 };
 
 #endif

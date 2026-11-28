@@ -23,6 +23,7 @@
 #include "RSTriggerContext.h"
 #include "SSCTriggerContext.h"
 #include "SunwellActions.h"
+#include "TocRaidStrategy.h"
 #include "TKTriggerContext.h"
 #include "TbcDungeonTriggerContext.h"
 #include "TriggerContext.h"
@@ -59,6 +60,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
     triggerContexts.Add(new RaidIccTriggerContext());
     triggerContexts.Add(new RaidRsTriggerContext());
     triggerContexts.Add(new RaidSunwellTriggerContext());
+    triggerContexts.Add(new RaidTocTriggerContext());
     triggerContexts.Add(new TbcDungeonAuchenaiCryptsTriggerContext());
     triggerContexts.Add(new TbcDungeonSethekkHallsTriggerContext());
     triggerContexts.Add(new TbcDungeonMechanarTriggerContext());

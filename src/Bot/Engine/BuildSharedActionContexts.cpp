@@ -24,6 +24,7 @@
 #include "RSActionContext.h"
 #include "SSCActionContext.h"
 #include "SunwellActions.h"
+#include "TocRaidStrategy.h"
 #include "TKActionContext.h"
 #include "TbcDungeonActionContext.h"
 #include "UldActionContext.h"
@@ -59,6 +60,7 @@ void AiObjectContext::BuildSharedActionContexts(
     actionContexts.Add(new RaidIccActionContext());
     actionContexts.Add(new RaidRsActionContext());
     actionContexts.Add(new RaidSunwellActionContext());
+    actionContexts.Add(new RaidTocActionContext());
     actionContexts.Add(new TbcDungeonAuchenaiCryptsActionContext());
     actionContexts.Add(new TbcDungeonSethekkHallsActionContext());
     actionContexts.Add(new TbcDungeonMechanarActionContext());
