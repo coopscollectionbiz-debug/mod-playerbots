@@ -1824,6 +1824,26 @@ bool IllidanStormrageMisdirectToTankAction::Execute(Event /*event*/)
 
     int phase = GetIllidanPhase(illidan);
 
+    // Main tank: take Illidan back when he is on a non-tank outside Demon Form. At 30% AC cancels Demon Form and he
+    // went back to melee on the warlock tank (top threat), killing 5-8 ranged in seconds at 29-28% in both 11-27
+    // wipes (tr-20261127-141949-2, -134936-10); nothing but a hunter Misdirect ever answered it.
+    if (botAI->IsMainTank(bot))
+    {
+        Unit* victim = illidan->GetVictim();
+        if (!(phase == 1 || phase == 3 || phase == 5) || !victim || victim == bot ||
+            (victim->IsPlayer() && botAI->IsTank(victim->ToPlayer())))
+            return false;
+        for (char const* taunt : { "taunt", "growl", "righteous defense", "hand of reckoning", "dark command" })
+        {
+            Unit* target = std::string(taunt) == "righteous defense" ? victim : illidan;
+            if (botAI->CanCastSpell(taunt, target))
+                return botAI->CastSpell(taunt, target);
+        }
+        if (AI_VALUE(Unit*, "current target") != illidan)
+            return Attack(illidan);
+        return false;
+    }
+
     if (phase == 2 && TryMisdirectToFlameTanks(group))
         return true;
 
@@ -1994,25 +2014,48 @@ bool IllidanStormrageLeaveFlameCrashAction::Execute(Event /*event*/)
     for (Unit* crash : GetAllFlameCrashes(bot))
         hazards.emplace_back(crash, 9.5f);
     std::list<Creature*> blazes;
-    bot->GetCreatureListWithEntryInGrid(blazes, static_cast<uint32>(BlackTempleNpcs::NPC_BLAZE), 30.0f);
+    bot->GetCreatureListWithEntryInGrid(blazes, static_cast<uint32>(BlackTempleNpcs::NPC_BLAZE), 40.0f);
     for (Creature* b : blazes)
         if (b->IsAlive())
             hazards.emplace_back(b, 10.5f);
     std::list<Creature*> fires;
-    bot->GetCreatureListWithEntryInGrid(fires, static_cast<uint32>(BlackTempleNpcs::NPC_DEMON_FIRE), 30.0f);
+    bot->GetCreatureListWithEntryInGrid(fires, static_cast<uint32>(BlackTempleNpcs::NPC_DEMON_FIRE), 40.0f);
     for (Creature* f : fires)
         if (f->IsAlive())
             hazards.emplace_back(f, 10.0f);
     if (hazards.empty())
         return false;
-    // Nearest spot (rings 3-15 yd, 16 directions) clear of every hazard.
-    float bestX = 0.0f, bestY = 0.0f;
-    bool found = false;
-    for (float r = 3.0f; r <= 21.0f && !found; r += 2.0f)
-        for (int i = 0; i < 16; ++i)
+    float nearestHazard = 1e9f;
+    for (auto const& [hazard, clearance] : hazards)
+        nearestHazard = std::min(nearestHazard, bot->GetDistance2d(hazard) - clearance);
+    auto trace = [&](char const* what, float x, float y)
+    {
+        RAID_DIAG("playerbots.bt", "[BT Illidan fire] {} at {:.1f},{:.1f} hazards {} nearest {:.1f} | {} {:.1f},{:.1f} | movingAllowed {} moving {}",
+                  bot->GetName(), bot->GetPositionX(), bot->GetPositionY(), hazards.size(), nearestHazard, what, x, y,
+                  IsMovingAllowed(), bot->isMoving());
+    };
+    // Nearest spots (rings 3-27 yd, 24 directions) clear of every hazard, kept on the roof (roofLimit from the landing
+    // point; the Flame tank waypoints reach 25 yd). Unbounded rings picked points past the edge in LOS but with no
+    // path, so MoveTo failed every tick (191 FAILED for one warlock) and 11 ranged died stacked in Blaze at
+    // 661,312 (tr-20261127-144525-1). Try the next candidate when a move is refused.
+    // Never further out than the bot already is (min 32 yd): a phase-1 fight dragged east to 730,288 had every spot
+    // rejected by a flat 32 yd limit, and the ranged stood in Flame Crash (tr-20261127-173326-3).
+    bool const bladesUp = bot->FindNearestCreature(22996 /*Blade of Azzinoth*/, 80.0f, true) != nullptr;
+    float const roofLimit = std::max(32.0f, ILLIDAN_LANDING_POSITION.GetExactDist2d(bot) + 1.0f);
+    int attempts = 0;
+    for (float r = 3.0f; r <= 27.0f; r += 2.0f)
+        for (int i = 0; i < 24; ++i)
         {
-            float const a = float(i) * 3.14159265f / 8.0f;
+            float const a = float(i) * 3.14159265f / 12.0f;
             float const x = bot->GetPositionX() + r * std::cos(a), y = bot->GetPositionY() + r * std::sin(a);
+            if (ILLIDAN_LANDING_POSITION.GetExactDist2d(x, y) > roofLimit)
+                continue;
+            // While the Blades are up, a Flame charges anyone >25 yd from both (core ChargeTargetSelector) and enrages
+            // past 30 yd of its Blade: escapes out to 27 yd fed it charge targets (Uncaged Wrath in 2 of 3 wipes,
+            // tp-20261127-190650-2).
+            if (bladesUp && std::min(Position(676.226f, 325.231f).GetExactDist2d(x, y),
+                                     Position(678.060f, 285.220f).GetExactDist2d(x, y)) > 23.0f)
+                continue;
             bool clear = true;
             for (auto const& [hazard, clearance] : hazards)
                 if (hazard->GetDistance2d(x, y) < clearance)
@@ -2020,16 +2063,20 @@ bool IllidanStormrageLeaveFlameCrashAction::Execute(Event /*event*/)
                     clear = false;
                     break;
                 }
-            if (clear && bot->IsWithinLOS(x, y, bot->GetPositionZ() + 1.0f))
+            if (!clear || !bot->IsWithinLOS(x, y, bot->GetPositionZ() + 1.0f))
+                continue;
+            if (MoveTo(BLACK_TEMPLE_MAP_ID, x, y, bot->GetPositionZ(), false, false, false, false,
+                       MovementPriority::MOVEMENT_FORCED, true, true))
             {
-                bestX = x; bestY = y; found = true;
-                break;
+                trace("moving", x, y);
+                return true;
             }
+            trace("refused", x, y);
+            if (++attempts >= 4)
+                return false;
         }
-    if (!found)
-        return false;
-    return MoveTo(BLACK_TEMPLE_MAP_ID, bestX, bestY, bot->GetPositionZ(), false, false, false, false,
-                  MovementPriority::MOVEMENT_FORCED, true, true);
+    trace("no spot", 0.0f, 0.0f);
+    return false;
 }
 
 bool IllidanStormrageMainTankRepositionBossAction::MoveToShadowTrap(GameObject* trap)
@@ -2462,6 +2509,57 @@ bool IllidanStormrageAssistTanksHandleFlamesOfAzzinothAction::RepositionToAvoidB
         return false;
 
     size_t& waypointIndex = flameTankWaypointIndex[bot->GetGUID()];
+
+    // A Blaze (8 yd, 5k/s, 60 s) on or near the tank: go straight to the nearest waypoint clear of every Blaze.
+    // The stepping below only advanced from within 0.2 yd of the current waypoint and never checked the next one,
+    // so a tank caught on the way stood in it: 11-27 both Flame tanks died with 6-9 Blaze ticks in 6 s
+    // (tr-20261127-135933-11, -134936-10).
+    {
+        constexpr float blazeClear = 10.5f;
+        std::list<Creature*> blazes;
+        bot->GetCreatureListWithEntryInGrid(blazes, static_cast<uint32>(BlackTempleNpcs::NPC_BLAZE), 60.0f);
+        auto clearOf = [&](float x, float y)
+        {
+            for (Creature* b : blazes)
+                if (b->IsAlive() && b->GetExactDist2d(x, y) < blazeClear)
+                    return false;
+            return true;
+        };
+        if (!clearOf(bot->GetPositionX(), bot->GetPositionY()))
+        {
+            size_t best = numWaypoints;
+            float bestDist = 1e9f;
+            // Stay tethered: the Flame enrages (Uncaged Wrath 39869) beyond 30 yd of its Blade, the caster of its
+            // Tear channel 39857 (tr-20261127-175416-2 wiped on an Uncaged Wrath Flame after Blaze escapes).
+            Unit* myFlame = botAI->IsAssistTankOfIndex(bot, 1, true) ? eastFlame : westFlame;
+            Unit* blade = nullptr;
+            if (myFlame)
+                if (Aura* tether = myFlame->GetAura(39857))
+                    blade = tether->GetCaster();
+            for (size_t i = 0; i < numWaypoints; ++i)
+            {
+                Position const& p = (*waypoints)[i];
+                if (!clearOf(p.GetPositionX(), p.GetPositionY()))
+                    continue;
+                if (blade && blade->GetExactDist2d(p.GetPositionX(), p.GetPositionY()) > 24.0f)
+                    continue;
+                float const d = bot->GetExactDist2d(p.GetPositionX(), p.GetPositionY());
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = i;
+                }
+            }
+            if (best < numWaypoints)
+            {
+                waypointIndex = best;
+                Position const& p = (*waypoints)[best];
+                return MoveTo(BLACK_TEMPLE_MAP_ID, p.GetPositionX(), p.GetPositionY(), bot->GetPositionZ(), false, false,
+                              false, false, MovementPriority::MOVEMENT_FORCED, true, true);
+            }
+        }
+    }
+
     Position const& target = (*waypoints)[waypointIndex];
 
     auto const& npcs =
@@ -2790,6 +2888,20 @@ bool IllidanStormrageDisperseRangedAction::SpreadInCircleInDemonPhase(
         targetY = illidan->GetPositionY() + spotRadius * std::sin(angle);
     }
 
+    {
+        static std::unordered_map<ObjectGuid, uint32> lastTrace;
+        uint32 const now = getMSTime();
+        uint32& last = lastTrace[bot->GetGUID()];
+        if (getMSTimeDiff(last, now) >= 3000)
+        {
+            last = now;
+            RAID_DIAG("playerbots.bt", "[BT Illidan demon] {} {} | warlock {} {:.1f} yd, boss {:.1f} yd | spot {:.1f} from warlock, {:.1f} from boss, {:.1f} from me",
+                      bot->GetName(), botAI->IsHeal(bot) ? "heal" : "rdps", warlockTank->GetName(),
+                      bot->GetExactDist2d(warlockTank), bot->GetExactDist2d(illidan),
+                      warlockTank->GetExactDist2d(targetX, targetY), illidan->GetExactDist2d(targetX, targetY),
+                      bot->GetExactDist2d(targetX, targetY));
+        }
+    }
     if (bot->GetExactDist2d(targetX, targetY) > 1.0f)
     {
         if (MoveTo(BLACK_TEMPLE_MAP_ID, targetX, targetY, bot->GetPositionZ(), false, false,

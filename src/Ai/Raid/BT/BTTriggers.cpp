@@ -572,11 +572,20 @@ bool IllidariCouncilNeedToManageDpsTimerTrigger::IsActive()
 
 bool IllidanStormrageTankNeedsAggroTrigger::IsActive()
 {
-    if (bot->getClass() != CLASS_HUNTER)
+    Unit* illidan = AI_VALUE2(Unit*, "find target", "illidan stormrage");
+    if (!illidan || illidan->GetHealth() <= 1)
         return false;
 
-    Unit* illidan = AI_VALUE2(Unit*, "find target", "illidan stormrage");
-    return illidan && illidan->GetHealth() > 1;
+    // The main tank too, when Illidan is on a non-tank outside Demon Form (see the action).
+    if (botAI->IsMainTank(bot))
+    {
+        int const phase = GetIllidanPhase(illidan);
+        Unit* victim = illidan->GetVictim();
+        return (phase == 1 || phase == 3 || phase == 5) && victim && victim != bot &&
+               !(victim->IsPlayer() && botAI->IsTank(victim->ToPlayer()));
+    }
+
+    return bot->getClass() == CLASS_HUNTER;
 }
 
 bool IllidanStormrageBossCastsFlameCrashInFrontOfMainTankTrigger::IsActive()
