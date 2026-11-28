@@ -98,6 +98,24 @@ public:
     bool IsActive() override;
 };
 
+// Hodir: unpacked Icicles (33169) fall 2 s after they appear and Ice Shards (62457) hits 14k within 4 yd; Ice Shards
+// was 9 of the probe's deaths (tr-20261127-231704-7). Keep 5.5 yd from every unpacked Icicle.
+class HodirIcicleTrigger : public Trigger
+{
+public:
+    HodirIcicleTrigger(PlayerbotAI* ai) : Trigger(ai, "hodir icicle trigger") {}
+    bool IsActive() override;
+};
+
+// Kill order (normal mode): Steelbreaker -> Molgeim -> Brundir. Each death heals the others and supercharges them, so
+// damage spread over three bosses wiped at Steelbreaker 65% / Brundir 51-59% (tr-20261127-232342-9).
+class IronAssemblyKillOrderTrigger : public Trigger
+{
+public:
+    IronAssemblyKillOrderTrigger(PlayerbotAI* ai) : Trigger(ai, "iron assembly kill order trigger") {}
+    bool IsActive() override;
+};
+
 class IronAssemblyRuneOfPowerTrigger : public Trigger
 {
 public:

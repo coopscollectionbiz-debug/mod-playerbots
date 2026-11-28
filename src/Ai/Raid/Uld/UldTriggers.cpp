@@ -304,6 +304,33 @@ bool IronAssemblyOverloadTrigger::IsActive()
            boss->HasAura(SPELL_OVERLOAD_10_MAN_2) || boss->HasAura(SPELL_OVERLOAD_25_MAN_2);
 }
 
+namespace
+{
+    // First Iron Council member alive and in combat, in kill order Steelbreaker -> Molgeim -> Brundir (normal mode).
+    Unit* IronAssemblyKillTarget(Player* bot)
+    {
+        for (uint32 entry : { 32867u /*Steelbreaker*/, 32927u /*Runemaster Molgeim*/, 32857u /*Stormcaller Brundir*/ })
+            if (Creature* c = bot->FindNearestCreature(entry, 120.0f, true))
+                if (c->IsInCombat())
+                    return c;
+        return nullptr;
+    }
+}
+
+bool HodirIcicleTrigger::IsActive()
+{
+    Creature* icicle = bot->FindNearestCreature(33169, 5.5f, true);
+    return icicle && bot->GetExactDist2d(icicle) < 5.5f;
+}
+
+bool IronAssemblyKillOrderTrigger::IsActive()
+{
+    if (botAI->IsTank(bot) || botAI->IsHeal(bot))
+        return false;
+    Unit* target = IronAssemblyKillTarget(bot);
+    return target && AI_VALUE(Unit*, "current target") != target;
+}
+
 bool IronAssemblyRuneOfPowerTrigger::IsActive()
 {
     Unit* target = botAI->GetUnit(bot->GetTarget());

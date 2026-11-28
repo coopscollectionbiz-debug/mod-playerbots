@@ -63,6 +63,9 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
     //
     // Iron Assembly
+    triggers.push_back(new TriggerNode(
+        "iron assembly kill order trigger",
+        { NextAction("iron assembly kill order action", ACTION_RAID + 1) }));
     //
     triggers.push_back(new TriggerNode(
         "iron assembly lightning tendrils trigger",
@@ -120,6 +123,9 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
     //
     // Hodir
+    triggers.push_back(new TriggerNode(
+        "hodir icicle trigger",
+        { NextAction("hodir icicle action", ACTION_EMERGENCY + 1) }));
     //
     triggers.push_back(new TriggerNode(
         "hodir near snowpacked icicle",

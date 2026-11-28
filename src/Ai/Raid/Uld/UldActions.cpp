@@ -1156,6 +1156,54 @@ bool IronAssemblyRuneOfPowerAction::isUseful()
     return ironAssemblyRuneOfPowerTrigger.IsActive();
 }
 
+namespace
+{
+    // First Iron Council member alive and in combat, in kill order Steelbreaker -> Molgeim -> Brundir (normal mode).
+    Unit* IronAssemblyKillTarget(Player* bot)
+    {
+        for (uint32 entry : { 32867u /*Steelbreaker*/, 32927u /*Runemaster Molgeim*/, 32857u /*Stormcaller Brundir*/ })
+            if (Creature* c = bot->FindNearestCreature(entry, 120.0f, true))
+                if (c->IsInCombat())
+                    return c;
+        return nullptr;
+    }
+}
+
+bool HodirIcicleAction::Execute(Event /*event*/)
+{
+    std::list<Creature*> icicles;
+    bot->GetCreatureListWithEntryInGrid(icicles, 33169, 20.0f);
+    icicles.remove_if([](Creature* c) { return !c->IsAlive(); });
+    if (icicles.empty())
+        return false;
+    if (!bot->isMoving())
+        context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+    for (float r = 4.0f; r <= 12.0f; r += 2.0f)
+        for (int i = 0; i < 16; ++i)
+        {
+            float const a = float(i) * float(M_PI) / 8.0f;
+            float const x = bot->GetPositionX() + r * std::cos(a), y = bot->GetPositionY() + r * std::sin(a);
+            bool clear = true;
+            for (Creature* c : icicles)
+                if (c->GetExactDist2d(x, y) < 6.5f)
+                {
+                    clear = false;
+                    break;
+                }
+            if (clear && bot->IsWithinLOS(x, y, bot->GetPositionZ() + 1.0f) &&
+                MoveTo(bot->GetMapId(), x, y, bot->GetPositionZ(), false, false, false, false,
+                       MovementPriority::MOVEMENT_FORCED))
+                return true;
+        }
+    return false;
+}
+
+bool IronAssemblyKillOrderAction::Execute(Event /*event*/)
+{
+    Unit* target = IronAssemblyKillTarget(bot);
+    return target && Attack(target);
+}
+
 bool IronAssemblyRuneOfPowerAction::Execute(Event /*event*/)
 {
     Unit* target = botAI->GetUnit(bot->GetTarget());

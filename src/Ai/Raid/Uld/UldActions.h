@@ -136,6 +136,20 @@ public:
     bool isUseful() override;
 };
 
+class HodirIcicleAction : public MovementAction
+{
+public:
+    HodirIcicleAction(PlayerbotAI* botAI) : MovementAction(botAI, "hodir icicle action") {}
+    bool Execute(Event event) override;
+};
+
+class IronAssemblyKillOrderAction : public AttackAction
+{
+public:
+    IronAssemblyKillOrderAction(PlayerbotAI* botAI) : AttackAction(botAI, "iron assembly kill order action") {}
+    bool Execute(Event event) override;
+};
+
 class IronAssemblyRuneOfPowerAction : public MovementAction
 {
 public:
