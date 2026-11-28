@@ -12,9 +12,15 @@
 #define PLAYERBOTS_TOCRAIDSTRATEGY_H
 
 #include <cmath>
+#include <cstring>
 #include <list>
 
+#include "AttackAction.h"
 #include "Creature.h"
+#include "ScriptMgr.h"
+#include "Spell.h"
+#include "SpellAuras.h"
+#include "SpellInfo.h"
 #include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "NamedObjectContext.h"
@@ -92,6 +98,107 @@ public:
     }
 };
 
+// Twin Val'kyr. First fight (tr-20261128-025446-1, generic bots, nobody took an essence): wipe, Dark Vortex 4,
+// Dark Surge 3, Light Surge 1, Twin Spike 2. Light Essence (portal NPC 34568) makes a player immune to Light damage
+// and doubles their damage to Eydis Darkbane (34496); Dark Essence (34567) is the mirror. Standard plan: everyone
+// Light, kill Eydis; switch to Dark while Eydis casts Dark Vortex, back to Light after. One tank on each twin.
+namespace TocValkyr
+{
+    constexpr uint32 FJOLA = 34497, EYDIS = 34496, LIGHT_ESSENCE_NPC = 34568, DARK_ESSENCE_NPC = 34567;
+
+    inline bool HasAuraNamed(Unit* u, char const* name)
+    {
+        for (auto const& [id, app] : u->GetAppliedAuras())
+            if (app->GetBase()->GetSpellInfo()->SpellName[0] && std::strstr(app->GetBase()->GetSpellInfo()->SpellName[0], name))
+                return true;
+        return false;
+    }
+
+    inline bool CastingVortex(Creature* twin)
+    {
+        if (!twin || !twin->IsAlive())
+            return false;
+        Spell* s = twin->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        return s && s->GetSpellInfo()->SpellName[0] && std::strstr(s->GetSpellInfo()->SpellName[0], "Vortex");
+    }
+
+    // Wanted essence NPC entry, or 0 when the fight is not on.
+    inline uint32 WantedEssence(Player* bot)
+    {
+        Creature* eydis = bot->FindNearestCreature(EYDIS, 120.0f, true);
+        Creature* fjola = bot->FindNearestCreature(FJOLA, 120.0f, true);
+        if (!eydis || !fjola || !(eydis->IsInCombat() || fjola->IsInCombat()))
+            return 0;
+        return CastingVortex(eydis) ? DARK_ESSENCE_NPC : LIGHT_ESSENCE_NPC;
+    }
+
+    inline bool HasWanted(Player* bot, uint32 npc)
+    {
+        return HasAuraNamed(bot, npc == LIGHT_ESSENCE_NPC ? "Light Essence" : "Dark Essence");
+    }
+}
+
+class TocValkyrEssenceTrigger : public Trigger
+{
+public:
+    TocValkyrEssenceTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc valkyr essence") {}
+    bool IsActive() override
+    {
+        uint32 const want = TocValkyr::WantedEssence(bot);
+        return want && !TocValkyr::HasWanted(bot, want);
+    }
+};
+
+class TocValkyrEssenceAction : public MovementAction
+{
+public:
+    TocValkyrEssenceAction(PlayerbotAI* botAI) : MovementAction(botAI, "toc valkyr essence") {}
+    bool Execute(Event /*event*/) override
+    {
+        uint32 const want = TocValkyr::WantedEssence(bot);
+        if (!want || TocValkyr::HasWanted(bot, want))
+            return false;
+        Creature* portal = bot->FindNearestCreature(want, 150.0f, true);
+        if (!portal)
+            return false;
+        if (bot->GetExactDist2d(portal) <= 3.0f)
+        {
+            sScriptMgr->OnGossipHello(bot, portal);
+            return true;
+        }
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        return MoveTo(bot->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ(), false,
+                      false, false, true, MovementPriority::MOVEMENT_FORCED);
+    }
+};
+
+class TocValkyrTargetTrigger : public Trigger
+{
+public:
+    TocValkyrTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc valkyr target") {}
+    bool IsActive() override
+    {
+        if (!TocValkyr::WantedEssence(bot) || botAI->IsHeal(bot))
+            return false;
+        uint32 const entry = PlayerbotAI::IsAssistTank(bot) ? TocValkyr::FJOLA : TocValkyr::EYDIS;
+        Unit* cur = botAI->GetUnit(bot->GetTarget());
+        return !cur || cur->GetEntry() != entry;
+    }
+};
+
+class TocValkyrTargetAction : public AttackAction
+{
+public:
+    TocValkyrTargetAction(PlayerbotAI* botAI) : AttackAction(botAI, "toc valkyr target") {}
+    bool Execute(Event /*event*/) override
+    {
+        uint32 const entry = PlayerbotAI::IsAssistTank(bot) ? TocValkyr::FJOLA : TocValkyr::EYDIS;
+        Creature* t = bot->FindNearestCreature(entry, 120.0f, true);
+        return t && Attack(t);
+    }
+};
+
 class RaidTocStrategy : public Strategy
 {
 public:
@@ -100,25 +207,42 @@ public:
     void InitTriggers(std::vector<TriggerNode*>& triggers) override
     {
         triggers.push_back(new TriggerNode("toc fire bomb", { NextAction("toc fire bomb", ACTION_EMERGENCY + 2) }));
+        triggers.push_back(
+            new TriggerNode("toc valkyr essence", { NextAction("toc valkyr essence", ACTION_EMERGENCY + 3) }));
+        triggers.push_back(new TriggerNode("toc valkyr target", { NextAction("toc valkyr target", ACTION_RAID + 1) }));
     }
 };
 
 class RaidTocTriggerContext : public NamedObjectContext<Trigger>
 {
 public:
-    RaidTocTriggerContext() { creators["toc fire bomb"] = &RaidTocTriggerContext::fire_bomb; }
+    RaidTocTriggerContext()
+    {
+        creators["toc fire bomb"] = &RaidTocTriggerContext::fire_bomb;
+        creators["toc valkyr essence"] = &RaidTocTriggerContext::essence;
+        creators["toc valkyr target"] = &RaidTocTriggerContext::target;
+    }
 
 private:
     static Trigger* fire_bomb(PlayerbotAI* ai) { return new TocFireBombTrigger(ai); }
+    static Trigger* essence(PlayerbotAI* ai) { return new TocValkyrEssenceTrigger(ai); }
+    static Trigger* target(PlayerbotAI* ai) { return new TocValkyrTargetTrigger(ai); }
 };
 
 class RaidTocActionContext : public NamedObjectContext<Action>
 {
 public:
-    RaidTocActionContext() { creators["toc fire bomb"] = &RaidTocActionContext::fire_bomb; }
+    RaidTocActionContext()
+    {
+        creators["toc fire bomb"] = &RaidTocActionContext::fire_bomb;
+        creators["toc valkyr essence"] = &RaidTocActionContext::essence;
+        creators["toc valkyr target"] = &RaidTocActionContext::target;
+    }
 
 private:
     static Action* fire_bomb(PlayerbotAI* ai) { return new TocFireBombAction(ai); }
+    static Action* essence(PlayerbotAI* ai) { return new TocValkyrEssenceAction(ai); }
+    static Action* target(PlayerbotAI* ai) { return new TocValkyrTargetAction(ai); }
 };
 
 #endif
