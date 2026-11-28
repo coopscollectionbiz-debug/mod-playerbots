@@ -25,6 +25,7 @@
 #include "Creature.h"
 #include "GameObject.h"
 #include "Group.h"
+#include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "NamedObjectContext.h"
 #include "Player.h"
@@ -593,6 +594,14 @@ namespace SunwellFelmyst
         out.remove_if([](Creature* c) { return !c->IsAlive(); });
     }
 
+    // A standing bot must not stay locked by the last FORCED move's wait heuristic (Deep Breath 181 / vapor 670 moves
+    // refused, tp-20261127-214644-1; same lock as the Illidan fire escape).
+    inline void ClearStaleMoveWait(Player* bot, AiObjectContext* context)
+    {
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+    }
+
     // Lane x of an incoming Deep Breath, or 0.
     inline float BreathLaneX(Creature* f)
     {
@@ -636,6 +645,7 @@ public:
         SunwellFelmyst::Hazards(bot, hz);
         if (hz.empty())
             return false;
+        SunwellFelmyst::ClearStaleMoveWait(bot, context);
         for (float r = 4.0f; r <= 16.0f; r += 3.0f)
             for (int i = 0; i < 16; ++i)
             {
@@ -692,6 +702,7 @@ public:
             }
         if (best == 0.0f)
             return false;
+        SunwellFelmyst::ClearStaleMoveWait(bot, context);
         // Spread along y a little by GUID so the raid does not stack in one spot.
         float const y = bot->GetPositionY() + (float(bot->GetGUID().GetCounter() % 5) - 2.0f) * 2.0f;
         return MoveTo(bot->GetMapId(), best, y, bot->GetPositionZ(), false, false, false, false,
