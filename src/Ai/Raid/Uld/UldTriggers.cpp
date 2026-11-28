@@ -590,8 +590,8 @@ bool HodirNearSnowpackedIcicleTrigger::IsActive()
     if (!target)
         return false;
 
-    // Check that bot is stacked on Snowpacked Icicle
-    if (bot->GetDistance2d(target->GetPositionX(), target->GetPositionY()) <= 5.0f)
+    // Safe once inside the snowdrift's safe area (62464).
+    if (bot->HasAura(62464))
     {
         return false;
     }

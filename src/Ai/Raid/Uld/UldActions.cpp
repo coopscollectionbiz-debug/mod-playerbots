@@ -5,6 +5,7 @@
  */
 
 #include "UldActions.h"
+#include <unordered_map>
 #include "AiObjectContext.h"
 #include "CombatStrategy.h"
 #include "DBCEnums.h"
@@ -1480,8 +1481,8 @@ bool HodirMoveSnowpackedIcicleAction::isUseful()
     if (!target)
         return false;
 
-    // Check that bot is stacked on Snowpacked Icicle
-    if (bot->GetDistance2d(target->GetPositionX(), target->GetPositionY()) <= 5.0f)
+    // Safe once inside the snowdrift's safe area (62464), not merely within 5 yd of the target.
+    if (bot->HasAura(62464))
         return false;
 
     return true;
@@ -1493,8 +1494,48 @@ bool HodirMoveSnowpackedIcicleAction::Execute(Event /*event*/)
     if (!target)
         return false;
 
-    return MoveTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), false,
-                  false, false, true, MovementPriority::MOVEMENT_NORMAL, true);
+    // Timing (11-28): the packed icicle (33173) spawned on the target falls ~2 s later and its Ice Shards hit whoever
+    // is already standing there; the snowdrift's safe area (62464) only exists after the fall. The icicle swaps to an
+    // invisible display (11686) at 5 s. Until then wait ~7 yd out, then step in (Flash Freeze is a 9 s cast).
+    bool falling = false;
+    std::list<Creature*> packed;
+    bot->GetCreatureListWithEntryInGrid(packed, 33173, 100.0f);
+    for (Creature* c : packed)
+        if (c->IsAlive() && c->GetExactDist2d(target) < 6.0f && c->GetDisplayId() != 11686)
+            falling = true;
+
+    if (!bot->isMoving())
+        context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+
+    float x = target->GetPositionX(), y = target->GetPositionY();
+    float const d = bot->GetExactDist2d(target);
+    if (falling && d < 9.0f)
+    {
+        // Hold just outside the shards.
+        static std::unordered_map<uint64, uint32> lastLog;
+        uint32& t = lastLog[bot->GetGUID().GetRawValue()];
+        if (getMSTimeDiff(t, getMSTime()) > 2000)
+        {
+            t = getMSTime();
+            LOG_INFO("playerbots", "[Uld Hodir freeze] {} waiting {:.1f}yd from the snowdrift while the icicle falls", bot->GetName(), d);
+        }
+        if (d >= 6.0f)
+            return true;
+        float const a = target->GetAngle(bot);
+        x += 7.0f * std::cos(a);
+        y += 7.0f * std::sin(a);
+    }
+    bool const moved = MoveTo(target->GetMapId(), x, y, target->GetPositionZ(), false, false, false, true,
+                              MovementPriority::MOVEMENT_FORCED, true);
+    static std::unordered_map<uint64, uint32> lastMoveLog;
+    uint32& lm = lastMoveLog[bot->GetGUID().GetRawValue()];
+    if (getMSTimeDiff(lm, getMSTime()) > 2000)
+    {
+        lm = getMSTime();
+        LOG_INFO("playerbots", "[Uld Hodir freeze] {} {} snowdrift ({:.1f}yd, icicle {}): {}", bot->GetName(),
+                 falling ? "approaching" : "entering", d, falling ? "falling" : "down", moved ? "moving" : "move refused");
+    }
+    return moved;
 }
 
 bool HodirBitingColdJumpAction::Execute(Event /*event*/)
