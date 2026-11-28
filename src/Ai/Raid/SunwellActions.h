@@ -16,8 +16,12 @@
 
 #include <cmath>
 #include <list>
+#include <unordered_map>
+#include <algorithm>
+#include <vector>
 
 #include "Action.h"
+#include "AttackAction.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "Group.h"
@@ -315,6 +319,386 @@ public:
     }
 };
 
+// Brutallus Meteor Slash (45150, every 11 s): 20k fire split among everyone in a 120-degree cone (spell_cone) to 65 yd in
+// front, plus a 40 s stacking +75% fire-taken debuff. Nothing placed the raid: ranged and healers drifted into the cone
+// and died carrying 4-7 stacks (tp-20261127-200446-2). Rotation: the DPS split into 3 soak groups (by GUID); the active
+// group (22 s = 2 slashes each, so a group is out 44 s > the 40 s debuff) stands in an arc in front, everyone else
+// (healers, off groups, Burn carriers, anyone at 3+ stacks) keeps out of the front 140 degrees.
+namespace SunwellBrutallus
+{
+    constexpr uint32 SLASH_ROTATION_MS = 22000;
+    constexpr uint32 SOAK_GROUPS = 3;
+
+    inline uint32 FightMs(Creature* boss)
+    {
+        static std::unordered_map<ObjectGuid, uint32> start;
+        uint32 const now = getMSTime();
+        auto it = start.find(boss->GetGUID());
+        if (it == start.end() || getMSTimeDiff(it->second, now) > 15 * MINUTE * IN_MILLISECONDS)
+            it = start.insert_or_assign(boss->GetGUID(), now).first;
+        return getMSTimeDiff(it->second, now);
+    }
+
+    // -1 = keep out of the cone; otherwise the slot index inside the active soak group.
+    inline int SoakSlot(PlayerbotAI* botAI, Player* bot, Creature* boss)
+    {
+        if (botAI->IsHeal(bot) || botAI->IsTank(bot) || bot->HasAura(SPELL_BURN_DAMAGE) || SlashStacks(bot) >= 3)
+            return -1;
+        Group* group = bot->GetGroup();
+        if (!group)
+            return -1;
+        std::vector<ObjectGuid> dps;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* m = ref->GetSource())
+                if (m->IsAlive() && m->GetMapId() == bot->GetMapId() && !botAI->IsHeal(m) && !botAI->IsTank(m))
+                    dps.push_back(m->GetGUID());
+        std::sort(dps.begin(), dps.end());
+        auto it = std::find(dps.begin(), dps.end(), bot->GetGUID());
+        if (it == dps.end())
+            return -1;
+        uint32 const idx = uint32(std::distance(dps.begin(), it));
+        uint32 const active = (FightMs(boss) / SLASH_ROTATION_MS) % SOAK_GROUPS;
+        if (idx % SOAK_GROUPS != active)
+            return -1;
+        return int(idx / SOAK_GROUPS);
+    }
+
+    inline bool InFront(Creature* boss, Unit* u, float arc) { return boss->HasInArc(arc, u); }
+}
+
+class BrutallusMeteorSlashTrigger : public Trigger
+{
+public:
+    BrutallusMeteorSlashTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brutallus meteor slash") {}
+    bool IsActive() override
+    {
+        Creature* boss = SunwellBrutallus::Boss(bot);
+        if (!boss || boss->GetDistance2d(bot) > 65.0f)
+            return false;
+        // Off tanks wait at his side, out of the cone, so their stacks run out and the stack swap (taunter <= 1 stack)
+        // can fire: all three tanks stood in front and died at 10-15 stacks (tp-20261127-202318-1 run 3).
+        if (botAI->IsTank(bot))
+            return boss->GetVictim() != bot && SunwellBrutallus::InFront(boss, bot, 140.0f * float(M_PI) / 180.0f);
+        int const slot = SunwellBrutallus::SoakSlot(botAI, bot, boss);
+        if (slot < 0)
+            return SunwellBrutallus::InFront(boss, bot, 140.0f * float(M_PI) / 180.0f);
+        return !SunwellBrutallus::InFront(boss, bot, 70.0f * float(M_PI) / 180.0f);
+    }
+};
+
+class BrutallusMeteorSlashPositionAction : public MovementAction
+{
+public:
+    BrutallusMeteorSlashPositionAction(PlayerbotAI* botAI) : MovementAction(botAI, "brutallus meteor slash position") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* boss = SunwellBrutallus::Boss(bot);
+        if (!boss)
+            return false;
+        int const slot = SunwellBrutallus::SoakSlot(botAI, bot, boss);
+        bool const ranged = botAI->IsRanged(bot);
+        float const facing = boss->GetOrientation();
+        float angle, radius;
+        if (botAI->IsTank(bot))
+        {
+            if (boss->GetVictim() == bot)
+                return false;
+            // His side (100 degrees off his facing, alternating by GUID), in melee for the taunt and the stack swap.
+            angle = facing + ((bot->GetGUID().GetCounter() & 1) ? 1.75f : -1.75f);
+            radius = 4.0f;
+        }
+        else if (slot >= 0)
+        {
+            // Arc in front, inside +-30 degrees, 3 yd lateral steps; melee just behind the tank line, ranged further out.
+            int const k = slot % 5;
+            angle = facing + (float(k) - 2.0f) * 0.25f;
+            radius = ranged ? 16.0f : 4.0f;
+        }
+        else
+        {
+            // Out of the front 140 degrees: behind him, fanned by GUID so they do not stack (Burn spreads at 2 yd).
+            float const fan = float(bot->GetGUID().GetCounter() % 9) - 4.0f;
+            angle = facing + float(M_PI) + fan * 0.16f;
+            radius = ranged ? (botAI->IsHeal(bot) ? 18.0f : 22.0f) : 4.0f;
+        }
+        float const x = boss->GetPositionX() + std::cos(angle) * radius;
+        float const y = boss->GetPositionY() + std::sin(angle) * radius;
+        if (bot->GetExactDist2d(x, y) < 1.0f)
+            return false;
+        return MoveTo(bot->GetMapId(), x, y, boss->GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
+    }
+};
+
+// Sunwell Kalecgos (24850) / Sathrovarr (24892): Spectral Blast drops a Spectral Rift (GO 187055, goober -> 44811 ->
+// teleport into the spectral realm, aura 46021, 60 s, then Spectral Exhaustion 44867 blocks re-entry 60 s). Only the
+// blasted player went in, so Sathrovarr sat at 84-90% for 30+ min (tr-20261122-013150-29). On a Rift, fill the realm
+// to 1 tank, 2 healers, 6 DPS (eligible members by GUID; never the main tank); inside, attack Sathrovarr. Outside DPS
+// hold Kalecgos below 15% while Sathrovarr is more than 5% above him (banishing Kalecgos first fails the encounter).
+namespace SunwellKalecgos
+{
+    constexpr uint32 kKalecgos = 24850, kSathrovarr = 24892, GO_SPECTRAL_RIFT = 187055;
+    constexpr uint32 SPELL_SPECTRAL_REALM = 46021, SPELL_SPECTRAL_EXHAUSTION = 44867;
+
+    inline bool InRealm(Unit* u) { return u->HasAura(SPELL_SPECTRAL_REALM); }
+
+    enum class Role { Tank, Heal, Dps };
+    inline Role RoleOf(PlayerbotAI* botAI, Player* p)
+    {
+        return botAI->IsTank(p) ? Role::Tank : (botAI->IsHeal(p) ? Role::Heal : Role::Dps);
+    }
+
+    // Should this bot go through the Rift now?
+    inline bool ShouldEnter(PlayerbotAI* botAI, Player* bot)
+    {
+        if (InRealm(bot) || bot->HasAura(SPELL_SPECTRAL_EXHAUSTION) || botAI->IsMainTank(bot))
+            return false;
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        Role const mine = RoleOf(botAI, bot);
+        uint32 const slots = mine == Role::Tank ? 1 : (mine == Role::Heal ? 2 : 6);
+        uint32 inside = 0;
+        std::vector<ObjectGuid> eligible;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* m = ref->GetSource();
+            if (!m || !m->IsAlive() || m->GetMapId() != bot->GetMapId() || RoleOf(botAI, m) != mine)
+                continue;
+            if (InRealm(m))
+                ++inside;
+            else if (!m->HasAura(SPELL_SPECTRAL_EXHAUSTION) && !botAI->IsMainTank(m))
+                eligible.push_back(m->GetGUID());
+        }
+        if (inside >= slots)
+            return false;
+        std::sort(eligible.begin(), eligible.end());
+        auto it = std::find(eligible.begin(), eligible.end(), bot->GetGUID());
+        return it != eligible.end() && uint32(std::distance(eligible.begin(), it)) < slots - inside;
+    }
+}
+
+class KalecgosEnterRealmTrigger : public Trigger
+{
+public:
+    KalecgosEnterRealmTrigger(PlayerbotAI* botAI) : Trigger(botAI, "kalecgos enter realm") {}
+    bool IsActive() override
+    {
+        Creature* kalec = bot->FindNearestCreature(SunwellKalecgos::kKalecgos, 100.0f, true);
+        return kalec && kalec->IsInCombat() && bot->FindNearestGameObject(SunwellKalecgos::GO_SPECTRAL_RIFT, 60.0f) &&
+               SunwellKalecgos::ShouldEnter(botAI, bot);
+    }
+};
+
+class KalecgosEnterRealmAction : public MovementAction
+{
+public:
+    KalecgosEnterRealmAction(PlayerbotAI* botAI) : MovementAction(botAI, "kalecgos enter realm") {}
+    bool Execute(Event /*event*/) override
+    {
+        GameObject* rift = bot->FindNearestGameObject(SunwellKalecgos::GO_SPECTRAL_RIFT, 60.0f);
+        if (!rift)
+            return false;
+        if (bot->GetExactDist(rift) > 4.0f)
+            return MoveTo(bot->GetMapId(), rift->GetPositionX(), rift->GetPositionY(), rift->GetPositionZ(), false, false,
+                          false, false, MovementPriority::MOVEMENT_FORCED);
+        bot->StopMoving();
+        rift->Use(bot);
+        return true;
+    }
+};
+
+class KalecgosAttackSathrovarrTrigger : public Trigger
+{
+public:
+    KalecgosAttackSathrovarrTrigger(PlayerbotAI* botAI) : Trigger(botAI, "kalecgos attack sathrovarr") {}
+    bool IsActive() override
+    {
+        if (!SunwellKalecgos::InRealm(bot) || botAI->IsHeal(bot))
+            return false;
+        Creature* sath = bot->FindNearestCreature(SunwellKalecgos::kSathrovarr, 80.0f, true);
+        return sath && AI_VALUE(Unit*, "current target") != sath;
+    }
+};
+
+class KalecgosAttackSathrovarrAction : public AttackAction
+{
+public:
+    KalecgosAttackSathrovarrAction(PlayerbotAI* botAI) : AttackAction(botAI, "kalecgos attack sathrovarr") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* sath = bot->FindNearestCreature(SunwellKalecgos::kSathrovarr, 80.0f, true);
+        if (!sath)
+            return false;
+        if (botAI->IsTank(bot) && sath->GetVictim() != bot)
+            for (char const* spell : { "taunt", "growl", "hand of reckoning", "dark command" })
+                if (botAI->CanCastSpell(spell, sath) && botAI->CastSpell(spell, sath))
+                    return true;
+        return Attack(sath);
+    }
+};
+
+class KalecgosHoldDpsTrigger : public Trigger
+{
+public:
+    KalecgosHoldDpsTrigger(PlayerbotAI* botAI) : Trigger(botAI, "kalecgos hold dps") {}
+    bool IsActive() override
+    {
+        if (SunwellKalecgos::InRealm(bot) || botAI->IsTank(bot) || botAI->IsHeal(bot))
+            return false;
+        Creature* kalec = bot->FindNearestCreature(SunwellKalecgos::kKalecgos, 100.0f, true);
+        if (!kalec || !kalec->IsInCombat() || kalec->GetHealthPct() > 15.0f)
+            return false;
+        Creature* sath = bot->FindNearestCreature(SunwellKalecgos::kSathrovarr, 150.0f, true);
+        return sath && sath->GetHealthPct() > kalec->GetHealthPct() + 5.0f;
+    }
+};
+
+class KalecgosHoldDpsAction : public Action
+{
+public:
+    KalecgosHoldDpsAction(PlayerbotAI* botAI) : Action(botAI, "kalecgos hold dps") {}
+    bool Execute(Event /*event*/) override
+    {
+        if (bot->IsNonMeleeSpellCast(false))
+            bot->InterruptNonMeleeSpells(false);
+        bot->AttackStop();
+        return true;
+    }
+};
+
+// Sunwell Felmyst (25038) air phase. Demonic Vapor (25265) follows a player and drops Demonic Vapor (Trail) clouds (25267):
+// 45402 hits 3 yd around them (2k + dot) and a cloud that hit someone spawns Unyielding Dead 5 s later. Deep Breath: she
+// hovers 5 s at a lane end (x ~1494 / 1468 / 1444), then speed-bursts (45495) down it laying Fog of Corruption, a
+// mind control. 11-27: the start now works (2/2 engaged and landed), both runs wiped at ~50% in the air phase (Demonic
+// Vapor 13-21 deaths, Unyielding Dead, healers killed by charmed players). Keep 5.5 yd from every vapor/trail; on a
+// Deep Breath, anyone within 15 yd of her lane x moves sideways to the nearest lane centre 20+ yd away.
+namespace SunwellFelmyst
+{
+    constexpr uint32 kFelmyst = 25038, NPC_VAPOR = 25265, NPC_VAPOR_TRAIL = 25267, SPELL_SPEED_BURST = 45495;
+    constexpr float VAPOR_CLEAR = 5.5f;
+    constexpr float LANES_X[3] = { 1494.0f, 1468.0f, 1444.0f };
+
+    inline Creature* Boss(Player* bot)
+    {
+        Creature* f = bot->FindNearestCreature(kFelmyst, 200.0f, true);
+        return f && f->IsInCombat() ? f : nullptr;
+    }
+
+    inline void Hazards(Player* bot, std::list<Creature*>& out)
+    {
+        bot->GetCreatureListWithEntryInGrid(out, NPC_VAPOR_TRAIL, 25.0f);
+        std::list<Creature*> v;
+        bot->GetCreatureListWithEntryInGrid(v, NPC_VAPOR, 25.0f);
+        out.splice(out.end(), v);
+        out.remove_if([](Creature* c) { return !c->IsAlive(); });
+    }
+
+    // Lane x of an incoming Deep Breath, or 0.
+    inline float BreathLaneX(Creature* f)
+    {
+        if (!f->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY))
+            return 0.0f;
+        float const y = f->GetPositionY();
+        bool const atEnd = std::fabs(y - 703.0f) < 14.0f || std::fabs(y - 517.0f) < 14.0f;
+        if (!atEnd && !f->HasAura(SPELL_SPEED_BURST))
+            return 0.0f;
+        for (float lx : LANES_X)
+            if (std::fabs(f->GetPositionX() - lx) < 7.0f)
+                return lx;
+        return 0.0f;
+    }
+}
+
+class FelmystVaporTrigger : public Trigger
+{
+public:
+    FelmystVaporTrigger(PlayerbotAI* botAI) : Trigger(botAI, "felmyst vapor") {}
+    bool IsActive() override
+    {
+        if (!SunwellFelmyst::Boss(bot))
+            return false;
+        std::list<Creature*> hz;
+        SunwellFelmyst::Hazards(bot, hz);
+        for (Creature* c : hz)
+            if (bot->GetExactDist2d(c) < SunwellFelmyst::VAPOR_CLEAR)
+                return true;
+        return false;
+    }
+};
+
+class FelmystVaporAction : public MovementAction
+{
+public:
+    FelmystVaporAction(PlayerbotAI* botAI) : MovementAction(botAI, "felmyst vapor") {}
+    bool Execute(Event /*event*/) override
+    {
+        std::list<Creature*> hz;
+        SunwellFelmyst::Hazards(bot, hz);
+        if (hz.empty())
+            return false;
+        for (float r = 4.0f; r <= 16.0f; r += 3.0f)
+            for (int i = 0; i < 16; ++i)
+            {
+                float const a = float(i) * float(M_PI) / 8.0f;
+                float const x = bot->GetPositionX() + r * std::cos(a), y = bot->GetPositionY() + r * std::sin(a);
+                bool clear = true;
+                for (Creature* c : hz)
+                    if (c->GetExactDist2d(x, y) < SunwellFelmyst::VAPOR_CLEAR + 1.5f)
+                    {
+                        clear = false;
+                        break;
+                    }
+                if (clear && bot->IsWithinLOS(x, y, bot->GetPositionZ() + 1.0f) &&
+                    MoveTo(bot->GetMapId(), x, y, bot->GetPositionZ(), false, false, false, false,
+                           MovementPriority::MOVEMENT_FORCED))
+                    return true;
+            }
+        return false;
+    }
+};
+
+class FelmystDeepBreathTrigger : public Trigger
+{
+public:
+    FelmystDeepBreathTrigger(PlayerbotAI* botAI) : Trigger(botAI, "felmyst deep breath") {}
+    bool IsActive() override
+    {
+        Creature* f = SunwellFelmyst::Boss(bot);
+        if (!f)
+            return false;
+        float const lx = SunwellFelmyst::BreathLaneX(f);
+        return lx != 0.0f && std::fabs(bot->GetPositionX() - lx) < 15.0f;
+    }
+};
+
+class FelmystDeepBreathAction : public MovementAction
+{
+public:
+    FelmystDeepBreathAction(PlayerbotAI* botAI) : MovementAction(botAI, "felmyst deep breath") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* f = SunwellFelmyst::Boss(bot);
+        if (!f)
+            return false;
+        float const lx = SunwellFelmyst::BreathLaneX(f);
+        if (lx == 0.0f)
+            return false;
+        float best = 0.0f, bestD = 1e9f;
+        for (float cand : SunwellFelmyst::LANES_X)
+            if (std::fabs(cand - lx) >= 20.0f && std::fabs(cand - bot->GetPositionX()) < bestD)
+            {
+                bestD = std::fabs(cand - bot->GetPositionX());
+                best = cand;
+            }
+        if (best == 0.0f)
+            return false;
+        // Spread along y a little by GUID so the raid does not stack in one spot.
+        float const y = bot->GetPositionY() + (float(bot->GetGUID().GetCounter() % 5) - 2.0f) * 2.0f;
+        return MoveTo(bot->GetMapId(), best, y, bot->GetPositionZ(), false, false, false, false,
+                      MovementPriority::MOVEMENT_FORCED);
+    }
+};
+
 class RaidSunwellTriggerContext : public NamedObjectContext<Trigger>
 {
 public:
@@ -324,6 +708,12 @@ public:
         creators["eredar conflagration spread"] = &RaidSunwellTriggerContext::spread;
         creators["brutallus tank swap"] = &RaidSunwellTriggerContext::brutallus_swap;
         creators["brutallus burn"] = &RaidSunwellTriggerContext::brutallus_burn;
+        creators["brutallus meteor slash"] = &RaidSunwellTriggerContext::brutallus_slash;
+        creators["kalecgos enter realm"] = &RaidSunwellTriggerContext::kalec_enter;
+        creators["kalecgos attack sathrovarr"] = &RaidSunwellTriggerContext::kalec_sath;
+        creators["kalecgos hold dps"] = &RaidSunwellTriggerContext::kalec_hold;
+        creators["felmyst vapor"] = &RaidSunwellTriggerContext::felmyst_vapor;
+        creators["felmyst deep breath"] = &RaidSunwellTriggerContext::felmyst_breath;
     }
 
 private:
@@ -331,6 +721,12 @@ private:
     static Trigger* spread(PlayerbotAI* ai) { return new EredarConflagrationSpreadTrigger(ai); }
     static Trigger* brutallus_swap(PlayerbotAI* ai) { return new BrutallusTankSwapTrigger(ai); }
     static Trigger* brutallus_burn(PlayerbotAI* ai) { return new BrutallusBurnTrigger(ai); }
+    static Trigger* brutallus_slash(PlayerbotAI* ai) { return new BrutallusMeteorSlashTrigger(ai); }
+    static Trigger* kalec_enter(PlayerbotAI* ai) { return new KalecgosEnterRealmTrigger(ai); }
+    static Trigger* kalec_sath(PlayerbotAI* ai) { return new KalecgosAttackSathrovarrTrigger(ai); }
+    static Trigger* kalec_hold(PlayerbotAI* ai) { return new KalecgosHoldDpsTrigger(ai); }
+    static Trigger* felmyst_vapor(PlayerbotAI* ai) { return new FelmystVaporTrigger(ai); }
+    static Trigger* felmyst_breath(PlayerbotAI* ai) { return new FelmystDeepBreathTrigger(ai); }
 };
 
 class RaidSunwellActionContext : public NamedObjectContext<Action>
@@ -342,6 +738,12 @@ public:
         creators["eredar conflagration spread"] = &RaidSunwellActionContext::spread;
         creators["brutallus taunt"] = &RaidSunwellActionContext::brutallus_taunt;
         creators["brutallus burn spread"] = &RaidSunwellActionContext::brutallus_burn;
+        creators["brutallus meteor slash position"] = &RaidSunwellActionContext::brutallus_slash;
+        creators["kalecgos enter realm"] = &RaidSunwellActionContext::kalec_enter;
+        creators["kalecgos attack sathrovarr"] = &RaidSunwellActionContext::kalec_sath;
+        creators["kalecgos hold dps"] = &RaidSunwellActionContext::kalec_hold;
+        creators["felmyst vapor"] = &RaidSunwellActionContext::felmyst_vapor;
+        creators["felmyst deep breath"] = &RaidSunwellActionContext::felmyst_breath;
     }
 
 private:
@@ -349,6 +751,12 @@ private:
     static Action* spread(PlayerbotAI* ai) { return new EredarConflagrationSpreadAction(ai); }
     static Action* brutallus_taunt(PlayerbotAI* ai) { return new BrutallusTauntAction(ai); }
     static Action* brutallus_burn(PlayerbotAI* ai) { return new BrutallusBurnSpreadAction(ai); }
+    static Action* brutallus_slash(PlayerbotAI* ai) { return new BrutallusMeteorSlashPositionAction(ai); }
+    static Action* kalec_enter(PlayerbotAI* ai) { return new KalecgosEnterRealmAction(ai); }
+    static Action* kalec_sath(PlayerbotAI* ai) { return new KalecgosAttackSathrovarrAction(ai); }
+    static Action* kalec_hold(PlayerbotAI* ai) { return new KalecgosHoldDpsAction(ai); }
+    static Action* felmyst_vapor(PlayerbotAI* ai) { return new FelmystVaporAction(ai); }
+    static Action* felmyst_breath(PlayerbotAI* ai) { return new FelmystDeepBreathAction(ai); }
 };
 
 #endif

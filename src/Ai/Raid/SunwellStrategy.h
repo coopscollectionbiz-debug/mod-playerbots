@@ -30,6 +30,15 @@ public:
         triggers.push_back(new TriggerNode("brutallus tank swap", { NextAction("brutallus taunt", ACTION_EMERGENCY + 2) }));
         // Brutallus: a Burn carrier steps away from neighbours (2 yd spread).
         triggers.push_back(new TriggerNode("brutallus burn", { NextAction("brutallus burn spread", ACTION_RAID + 3) }));
+        // Brutallus: Meteor Slash soak rotation (3 DPS groups in front, everyone else out of the cone).
+        triggers.push_back(new TriggerNode("brutallus meteor slash", { NextAction("brutallus meteor slash position", ACTION_RAID + 2) }));
+        // Kalecgos: fill the spectral realm on each Rift, fight Sathrovarr inside, hold Kalecgos at low HP.
+        triggers.push_back(new TriggerNode("kalecgos enter realm", { NextAction("kalecgos enter realm", ACTION_EMERGENCY + 1) }));
+        triggers.push_back(new TriggerNode("kalecgos attack sathrovarr", { NextAction("kalecgos attack sathrovarr", ACTION_RAID + 4) }));
+        triggers.push_back(new TriggerNode("kalecgos hold dps", { NextAction("kalecgos hold dps", ACTION_RAID + 4) }));
+        // Felmyst air phase: out of Demonic Vapor clouds; sideways out of a Deep Breath lane.
+        triggers.push_back(new TriggerNode("felmyst deep breath", { NextAction("felmyst deep breath", ACTION_EMERGENCY + 6) }));
+        triggers.push_back(new TriggerNode("felmyst vapor", { NextAction("felmyst vapor", ACTION_EMERGENCY + 5) }));
     }
 };
 

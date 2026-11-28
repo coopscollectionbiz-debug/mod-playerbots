@@ -9,6 +9,7 @@
 #include "Spell.h"
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include "BTHelpers.h"
 #include "CreatureAI.h"
 #include "EncounterHelpers.h"
@@ -2040,6 +2041,10 @@ bool IllidanStormrageLeaveFlameCrashAction::Execute(Event /*event*/)
     // 661,312 (tr-20261127-144525-1). Try the next candidate when a move is refused.
     // Never further out than the bot already is (min 32 yd): a phase-1 fight dragged east to 730,288 had every spot
     // rejected by a flat 32 yd limit, and the ranged stood in Flame Crash (tr-20261127-173326-3).
+    // A bot standing still in fire must not stay locked by the last move's wait heuristic: one sat at 661.9,308.0
+    // with every spot "refused" (moving false) and died in Blaze (tr-20261127-211642-6, 11,009 refusals).
+    if (!bot->isMoving() && nearestHazard < 0.0f)
+        context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
     bool const bladesUp = bot->FindNearestCreature(22996 /*Blade of Azzinoth*/, 80.0f, true) != nullptr;
     float const roofLimit = std::max(32.0f, ILLIDAN_LANDING_POSITION.GetExactDist2d(bot) + 1.0f);
     int attempts = 0;
@@ -2313,6 +2318,42 @@ bool IllidanStormrageSetEarthbindTotemAction::Execute(Event /*event*/)
 bool IllidanStormrageAssistTanksHandleFlamesOfAzzinothAction::Execute(Event /*event*/)
 {
     auto [eastFlame, westFlame] = GetFlamesOfAzzinoth(bot);
+    // Trace why a Flame enrages: its Charge target (core: players >25 yd from both Blades) and, once per Flame, the
+    // first Uncaged Wrath with its distance to its Blade (tether 39857 caster) and to this tank (tr-20261127-194821-2:
+    // a Flame was enraged at 50% before anyone died).
+    if (RaidDiagEnabled())
+    {
+        static std::unordered_map<ObjectGuid, uint32> lastCharge;
+        static std::unordered_set<ObjectGuid> enragedSeen;
+        for (Unit* flame : { eastFlame, westFlame })
+        {
+            if (!flame)
+                continue;
+            Unit* blade = nullptr;
+            if (Aura* tether = flame->GetAura(39857))
+                blade = tether->GetCaster();
+            if (Spell* charge = flame->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                if (charge->GetSpellInfo()->Id == 42003)
+                    if (Unit* t = charge->m_targets.GetUnitTarget())
+                    {
+                        uint32& last = lastCharge[flame->GetGUID()];
+                        if (getMSTimeDiff(last, getMSTime()) > 3000)
+                        {
+                            last = getMSTime();
+                            RAID_DIAG("playerbots.bt", "[BT Illidan flame] {} flame charges {} at {:.1f},{:.1f} ({:.1f} yd from W blade, {:.1f} from E blade) | flame {:.1f} yd from its blade",
+                                      flame == eastFlame ? "E" : "W", t->GetName(), t->GetPositionX(), t->GetPositionY(),
+                                      t->GetExactDist2d(676.226f, 325.231f), t->GetExactDist2d(678.060f, 285.220f),
+                                      blade ? flame->GetExactDist2d(blade) : -1.0f);
+                        }
+                    }
+            if (flame->HasAura(39869) && enragedSeen.insert(flame->GetGUID()).second)
+                RAID_DIAG("playerbots.bt", "[BT Illidan flame] {} flame ENRAGED at {:.1f},{:.1f} hp {:.0f}% | victim {} | tracer {} {:.1f} yd | {:.1f} yd from W blade, {:.1f} from E blade",
+                          flame == eastFlame ? "E" : "W", flame->GetPositionX(), flame->GetPositionY(), flame->GetHealthPct(),
+                          flame->GetVictim() ? flame->GetVictim()->GetName() : std::string("-"), bot->GetName(),
+                          bot->GetExactDist2d(flame), flame->GetExactDist2d(676.226f, 325.231f),
+                          flame->GetExactDist2d(678.060f, 285.220f));
+        }
+    }
     // The second assist tank's flame is killed first; this is so that if the tank
     // for the second flame dies after the first flame is down, the dead flame's
     // tank will become the first assist tank and take over the remaining flame
