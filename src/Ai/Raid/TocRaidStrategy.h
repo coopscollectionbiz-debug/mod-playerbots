@@ -219,7 +219,9 @@ public:
 // not urgent, the Dark one is a few steps away.
 namespace TocValkyr
 {
-    constexpr float RAID_X = 582.5f, RAID_Y = 120.5f, FJOLA_X = 544.5f, FJOLA_Y = 120.5f, HOLD_Z = 394.4f;
+    // Fjola was held at 544.5, 38 yd from the raid and its healers, and her tank died first in every 11-30 Val'kyr
+    // wipe (tr-20261130-164019-4 at 88%, tr-20261130-171420-6). 562 keeps 20 yd between the twins, inside heal range.
+    constexpr float RAID_X = 582.5f, RAID_Y = 120.5f, FJOLA_X = 562.0f, FJOLA_Y = 120.5f, HOLD_Z = 394.4f;
     inline void HoldSpot(Player* bot, float& x, float& y)
     {
         bool const at = PlayerbotAI::IsAssistTank(bot);
@@ -615,6 +617,17 @@ public:
     {
         if (bot->GetMapId() != 649 || !botAI->IsRangedDps(bot) || !bot->FindNearestCreature(TocAnub::ANUB, 120.0f, true))
             return false;
+        // One sphere shooter. The spheres respawn without limit on normal, and every ranged DPS shooting them cost the
+        // DPS check (tr-20261130-180128-3: Berserk at 8% after 10 min, 3 healers / 5 DPS).
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                    if (m->IsAlive() && m->GetMapId() == bot->GetMapId() && botAI->IsRangedDps(m))
+                    {
+                        if (m != bot)
+                            return false;
+                        break;
+                    }
         std::list<Creature*> l;
         bot->GetCreatureListWithEntryInGrid(l, TocAnub::SPHERE, 80.0f);
         uint32 grounded = 0;
@@ -647,6 +660,81 @@ public:
     }
 };
 
+// Anub'arak's Nerubian Burrowers (34607) stack Expose Weakness (67720, armor down) on whatever they hit. With them on
+// the main tank his melee reached 23-34k per hit (tr-20261130-171420-6: bear tank 2x 47.8k with 3 stacks, DK tank
+// 3x 102.6k with 7). The assist tank holds them away from Anub'arak; DPS kill them before him.
+namespace TocAnub
+{
+    constexpr uint32 BURROWER = 34607;
+    inline Creature* Burrower(Player* bot, float range)
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, BURROWER, range);
+        Creature* best = nullptr;
+        for (Creature* c : l)
+            if (c->IsAlive() && !c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && c->IsInCombat() &&
+                (!best || bot->GetExactDist2d(c) < bot->GetExactDist2d(best)))
+                best = c;
+        return best;
+    }
+}
+
+class TocAnubBurrowerTrigger : public Trigger
+{
+public:
+    TocAnubBurrowerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub burrower") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649 || bot->GetPositionZ() > 300.0f || botAI->IsHeal(bot) || PlayerbotAI::IsMainTank(bot))
+            return false;
+        Creature* b = TocAnub::Burrower(bot, 60.0f);
+        if (!b)
+            return false;
+        if (PlayerbotAI::IsAssistTank(bot))
+        {
+            Creature* anub = bot->FindNearestCreature(TocAnub::ANUB, 60.0f, true);
+            if (anub && b->GetVictim() == bot && bot->GetExactDist2d(anub) < 12.0f)
+                return true;
+        }
+        Unit* cur = botAI->GetUnit(bot->GetTarget());
+        return !cur || cur->GetEntry() != TocAnub::BURROWER;
+    }
+};
+
+class TocAnubBurrowerAction : public AttackAction
+{
+public:
+    TocAnubBurrowerAction(PlayerbotAI* botAI) : AttackAction(botAI, "toc anub burrower") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* b = TocAnub::Burrower(bot, 60.0f);
+        if (!b)
+            return false;
+        if (PlayerbotAI::IsAssistTank(bot) && b->GetVictim() == bot)
+        {
+            Creature* anub = bot->FindNearestCreature(TocAnub::ANUB, 60.0f, true);
+            if (anub && bot->GetExactDist2d(anub) < 12.0f)
+            {
+                if (!bot->isMoving())
+                    context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+                return MoveAway(anub, 18.0f, true);
+            }
+        }
+        Unit* cur = botAI->GetUnit(bot->GetTarget());
+        if (cur == b)
+            return false;
+        static uint32 lastLog = 0;
+        if (getMSTimeDiff(lastLog, getMSTime()) > 3000)
+        {
+            lastLog = getMSTime();
+            Unit* v = b->GetVictim();
+            LOG_INFO("playerbots", "[ToC Anub burrower] {} on burrower ({}% , on {})", bot->GetName(),
+                     uint32(b->GetHealthPct()), v ? v->GetName() : "-");
+        }
+        return Attack(b);
+    }
+};
+
 class RaidTocStrategy : public Strategy
 {
 public:
@@ -657,6 +745,7 @@ public:
         triggers.push_back(new TriggerNode("toc fire bomb", { NextAction("toc fire bomb", ACTION_EMERGENCY + 2) }));
         triggers.push_back(new TriggerNode("toc anub spikes", { NextAction("toc anub spikes", ACTION_EMERGENCY + 5) }));
         triggers.push_back(new TriggerNode("toc anub spheres", { NextAction("toc anub spheres", ACTION_RAID + 1) }));
+        triggers.push_back(new TriggerNode("toc anub burrower", { NextAction("toc anub burrower", ACTION_RAID + 2) }));
         triggers.push_back(new TriggerNode("toc floor collapse", { NextAction("toc floor collapse", ACTION_EMERGENCY + 9) }));
         triggers.push_back(
             new TriggerNode("toc valkyr essence", { NextAction("toc valkyr essence", ACTION_EMERGENCY + 3) }));
@@ -680,6 +769,7 @@ public:
         creators["toc floor collapse"] = &RaidTocTriggerContext::floor;
         creators["toc anub spikes"] = &RaidTocTriggerContext::spikes;
         creators["toc anub spheres"] = &RaidTocTriggerContext::spheres;
+        creators["toc anub burrower"] = &RaidTocTriggerContext::burrower;
         creators["toc champions target"] = &RaidTocTriggerContext::champ_target;
         creators["toc champions peel"] = &RaidTocTriggerContext::champ_peel;
     }
@@ -692,6 +782,7 @@ private:
     static Trigger* floor(PlayerbotAI* ai) { return new TocFloorCollapseTrigger(ai); }
     static Trigger* spikes(PlayerbotAI* ai) { return new TocAnubSpikeTrigger(ai); }
     static Trigger* spheres(PlayerbotAI* ai) { return new TocAnubSphereTrigger(ai); }
+    static Trigger* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerTrigger(ai); }
     static Trigger* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetTrigger(ai); }
     static Trigger* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelTrigger(ai); }
 };
@@ -708,6 +799,7 @@ public:
         creators["toc floor collapse"] = &RaidTocActionContext::floor;
         creators["toc anub spikes"] = &RaidTocActionContext::spikes;
         creators["toc anub spheres"] = &RaidTocActionContext::spheres;
+        creators["toc anub burrower"] = &RaidTocActionContext::burrower;
         creators["toc champions target"] = &RaidTocActionContext::champ_target;
         creators["toc champions peel"] = &RaidTocActionContext::champ_peel;
     }
@@ -720,6 +812,7 @@ private:
     static Action* floor(PlayerbotAI* ai) { return new TocFloorCollapseAction(ai); }
     static Action* spikes(PlayerbotAI* ai) { return new TocAnubSpikeAction(ai); }
     static Action* spheres(PlayerbotAI* ai) { return new TocAnubSphereAction(ai); }
+    static Action* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerAction(ai); }
     static Action* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetAction(ai); }
     static Action* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelAction(ai); }
 };
