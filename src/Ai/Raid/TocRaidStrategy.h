@@ -15,10 +15,13 @@
 #include <cstring>
 #include <string>
 #include <list>
+#include <map>
 
 #include "AttackAction.h"
 #include "Creature.h"
 #include "GameObject.h"
+#include "Group.h"
+#include "RtiTargetValue.h"
 #include "Log.h"
 #include "Map.h"
 #include "ScriptMgr.h"
@@ -280,6 +283,207 @@ public:
     }
 };
 
+// Faction Champions (10N: 2 healers + 4 others, boss_faction_champions.cpp). The champions ignore tank threat: every
+// ~9 s RecalculateThreat() re-ranks players by distance, health under 60k and armor, so melee champions run to cloth
+// healers and casters. On normal they have no PvP trinket, so stuns, fears and polymorphs hold.
+// Guides (Mythic Trap, Icy Veins, Warcraft Tavern): one kill target at a time, healers first (Resto Shaman > Resto
+// Druid > Disc > Holy), CC and interrupt the rest. The 11-28 healer-first attempt had no peel and lost 0/3.
+// Here: one raid-wide focus (same pick on every bot, immunities skipped), and bots CC melee champions that reach a
+// healer or caster.
+namespace TocChamps
+{
+    // Kill order, Alliance and Horde entries side by side. Healer-first lost twice (11-28 0/3; 11-30
+    // tp-20261130-153650-1: the Resto Druid stayed at 96% while the melee champions killed both healers in 129 s), so
+    // the melee champions that do the killing go first, then the casters, then the healers.
+    constexpr uint32 ORDER[] = {
+        34463, 34455, /*Enh Shaman*/ 34472, 34454, /*Rogue*/ 34475, 34453, /*Warrior*/ 34471, 34456, /*Ret Paladin*/
+        34461, 34458, /*Death Knight*/ 34467, 34448, /*Hunter*/ 34468, 34449, /*Mage*/ 34473, 34441, /*Shadow Priest*/
+        34460, 34451, /*Boomkin*/ 34474, 34450, /*Warlock*/ 34470, 34444, /*Resto Shaman*/ 34469, 34459, /*Resto Druid*/
+        34466, 34447, /*Disc Priest*/ 34465, 34445 /*Holy Paladin*/ };
+    constexpr uint32 MELEE[] = { 34463, 34455, 34472, 34454, 34475, 34453, 34471, 34456, 34461, 34458 };
+
+    // Divine Shield, Hand of Protection (physical only), Ice Block, Deterrence, Cloak of Shadows (spells only).
+    inline bool Immune(Unit* c, bool physical)
+    {
+        if (c->HasAura(66010) || c->HasAura(65802) || c->HasAura(65871))
+            return true;
+        return physical ? c->HasAura(66009) : c->HasAura(65961);
+    }
+
+    inline bool IsMeleeChamp(uint32 entry)
+    {
+        for (uint32 e : MELEE)
+            if (e == entry)
+                return true;
+        return false;
+    }
+
+    inline Creature* Focus(Player* bot, bool physical)
+    {
+        for (uint32 e : ORDER)
+        {
+            Creature* c = bot->FindNearestCreature(e, 120.0f, true);
+            if (c && c->IsInCombat() && !Immune(c, physical))
+                return c;
+        }
+        return nullptr;
+    }
+
+    inline bool Fighting(Player* bot)
+    {
+        if (bot->GetMapId() != 649 || !bot->IsAlive() || !bot->IsInCombat())
+            return false;
+        for (uint32 e : ORDER)
+            if (Creature* c = bot->FindNearestCreature(e, 120.0f, true))
+                if (c->IsInCombat())
+                    return true;
+        return false;
+    }
+
+    inline bool Controlled(Unit* c)
+    {
+        return c->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING) ||
+               c->HasAuraType(SPELL_AURA_MOD_STUN) || c->HasAuraType(SPELL_AURA_MOD_FEAR) ||
+               c->HasAuraType(SPELL_AURA_MOD_CONFUSE) || c->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE);
+    }
+
+    // A melee champion on a healer or a cloth caster, not already controlled.
+    inline Creature* PeelTarget(Player* bot, PlayerbotAI* botAI)
+    {
+        Creature* best = nullptr;
+        for (uint32 e : MELEE)
+        {
+            Creature* c = bot->FindNearestCreature(e, 30.0f, true);
+            if (!c || !c->IsInCombat() || Controlled(c) || Immune(c, false))
+                continue;
+            Unit* v = c->GetVictim();
+            Player* p = v ? v->ToPlayer() : nullptr;
+            if (!p || PlayerbotAI::IsTank(p) || c->GetDistance(p) > 8.0f)
+                continue;
+            if (!best || c->GetDistance(bot) < best->GetDistance(bot))
+                best = c;
+        }
+        (void)botAI;
+        return best;
+    }
+
+    // Stuns and horrors hold through damage, so they may land on the kill target too. The breakable CC (polymorph,
+    // fear, hex, blind...) only goes on a champion that is not the focus. The champion healers dispel magic CC.
+    constexpr char const* STUNS[] = { "hammer of justice", "deep freeze", "death coil", "kidney shot", "bash", "maim",
+                                      "concussion blow", "shockwave", "psychic horror", "intimidating shout" };
+    constexpr char const* SOFT[] = { "repentance", "polymorph", "hex", "fear", "blind", "gouge", "cyclone",
+                                     "wyvern sting", "scatter shot", "hungering cold", "psychic scream" };
+
+    inline char const* PickCc(PlayerbotAI* botAI, Player* bot, Creature* c)
+    {
+        for (char const* s : STUNS)
+            if (botAI->CanCastSpell(s, c))
+                return s;
+        if (Focus(bot, botAI->IsMelee(bot)) == c)
+            return nullptr;
+        for (char const* s : SOFT)
+            if (botAI->CanCastSpell(s, c))
+                return s;
+        return nullptr;
+    }
+}
+
+class TocChampionsTargetTrigger : public Trigger
+{
+public:
+    TocChampionsTargetTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc champions target") {}
+    bool IsActive() override
+    {
+        // Tanks keep "tank assist" (it goes for the skull when a champion is on a non-tank); a second target action
+        // on them flapped against it. DPS assist follows the skull, so the mark itself stops the flapping
+        // (tp-20261130-154148-1: dps assist and this action alternated, every champion still at 99% after 147 s).
+        if (botAI->IsHeal(bot) || botAI->IsTank(bot) || !TocChamps::Fighting(bot))
+            return false;
+        Creature* f = TocChamps::Focus(bot, botAI->IsMelee(bot));
+        if (!f)
+            return false;
+        Group* g = bot->GetGroup();
+        if (g && g->GetTargetIcon(RtiTargetValue::skullIndex) != f->GetGUID())
+            return true;
+        Unit* cur = botAI->GetUnit(bot->GetTarget());
+        return cur != f;
+    }
+};
+
+class TocChampionsTargetAction : public AttackAction
+{
+public:
+    TocChampionsTargetAction(PlayerbotAI* botAI) : AttackAction(botAI, "toc champions target") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* f = TocChamps::Focus(bot, botAI->IsMelee(bot));
+        if (!f)
+            return false;
+        if (Group* g = bot->GetGroup())
+            if (g->GetTargetIcon(RtiTargetValue::skullIndex) != f->GetGUID())
+                g->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), f->GetGUID());
+        static std::map<uint32, ObjectGuid> lastFocus;
+        ObjectGuid& last = lastFocus[bot->GetInstanceId()];
+        if (last != f->GetGUID())
+        {
+            last = f->GetGUID();
+            std::list<Creature*> all;
+            for (uint32 e : TocChamps::ORDER)
+                bot->GetCreatureListWithEntryInGrid(all, e, 200.0f);
+            std::string roster;
+            uint32 alive = 0;
+            for (Creature* c : all)
+                if (c->IsAlive())
+                {
+                    ++alive;
+                    roster += " " + c->GetName() + "#" + std::to_string(c->GetGUID().GetCounter()) + "@" +
+                              std::to_string(uint32(c->GetHealthPct())) + (c->IsInCombat() ? "" : "(ooc)");
+                }
+            LOG_INFO("playerbots", "[ToC Champions] {} sets focus {}#{} ({}) {:.0f}% | {} alive:{}", bot->GetName(),
+                     f->GetName(), f->GetGUID().GetCounter(), f->GetEntry(), f->GetHealthPct(), alive, roster);
+        }
+        return Attack(f);
+    }
+};
+
+class TocChampionsPeelTrigger : public Trigger
+{
+public:
+    TocChampionsPeelTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc champions peel") {}
+    bool IsActive() override
+    {
+        if (botAI->IsHeal(bot) || !TocChamps::Fighting(bot))
+            return false;
+        Creature* c = TocChamps::PeelTarget(bot, botAI);
+        if (!c)
+            return false;
+        return TocChamps::PickCc(botAI, bot, c) != nullptr;
+    }
+};
+
+class TocChampionsPeelAction : public Action
+{
+public:
+    TocChampionsPeelAction(PlayerbotAI* botAI) : Action(botAI, "toc champions peel") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* c = TocChamps::PeelTarget(bot, botAI);
+        if (!c)
+            return false;
+        char const* s = TocChamps::PickCc(botAI, bot, c);
+        if (!s)
+            return false;
+        if (bot->IsNonMeleeSpellCast(false))
+            bot->InterruptNonMeleeSpells(false);
+        if (!botAI->CastSpell(s, c))
+            return false;
+        Unit* v = c->GetVictim();
+        LOG_INFO("playerbots", "[ToC Champions] {} peels {} off {} with {}", bot->GetName(), c->GetName(),
+                 v ? v->GetName() : "-", s);
+        return true;
+    }
+};
+
 // Anub'arak floor collapse. EVENT_SCENE_409 sets the Argent Coliseum Floor (GO 195527) to GO_DESTRUCTIBLE_DAMAGED.
 // A player's client then falls through it; a server-moved bot keeps standing at the arena's z ~394 (11-28 stalls).
 // Ordinary bot raids: a bot above the broken floor drops to the ground below, as a client would.
@@ -458,6 +662,9 @@ public:
             new TriggerNode("toc valkyr essence", { NextAction("toc valkyr essence", ACTION_EMERGENCY + 3) }));
         triggers.push_back(new TriggerNode("toc valkyr target", { NextAction("toc valkyr target", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc valkyr hold", { NextAction("toc valkyr hold", ACTION_RAID + 2) }));
+        triggers.push_back(
+            new TriggerNode("toc champions target", { NextAction("toc champions target", ACTION_RAID + 1) }));
+        triggers.push_back(new TriggerNode("toc champions peel", { NextAction("toc champions peel", ACTION_RAID + 3) }));
     }
 };
 
@@ -473,6 +680,8 @@ public:
         creators["toc floor collapse"] = &RaidTocTriggerContext::floor;
         creators["toc anub spikes"] = &RaidTocTriggerContext::spikes;
         creators["toc anub spheres"] = &RaidTocTriggerContext::spheres;
+        creators["toc champions target"] = &RaidTocTriggerContext::champ_target;
+        creators["toc champions peel"] = &RaidTocTriggerContext::champ_peel;
     }
 
 private:
@@ -483,6 +692,8 @@ private:
     static Trigger* floor(PlayerbotAI* ai) { return new TocFloorCollapseTrigger(ai); }
     static Trigger* spikes(PlayerbotAI* ai) { return new TocAnubSpikeTrigger(ai); }
     static Trigger* spheres(PlayerbotAI* ai) { return new TocAnubSphereTrigger(ai); }
+    static Trigger* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetTrigger(ai); }
+    static Trigger* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelTrigger(ai); }
 };
 
 class RaidTocActionContext : public NamedObjectContext<Action>
@@ -497,6 +708,8 @@ public:
         creators["toc floor collapse"] = &RaidTocActionContext::floor;
         creators["toc anub spikes"] = &RaidTocActionContext::spikes;
         creators["toc anub spheres"] = &RaidTocActionContext::spheres;
+        creators["toc champions target"] = &RaidTocActionContext::champ_target;
+        creators["toc champions peel"] = &RaidTocActionContext::champ_peel;
     }
 
 private:
@@ -507,6 +720,8 @@ private:
     static Action* floor(PlayerbotAI* ai) { return new TocFloorCollapseAction(ai); }
     static Action* spikes(PlayerbotAI* ai) { return new TocAnubSpikeAction(ai); }
     static Action* spheres(PlayerbotAI* ai) { return new TocAnubSphereAction(ai); }
+    static Action* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetAction(ai); }
+    static Action* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelAction(ai); }
 };
 
 #endif
