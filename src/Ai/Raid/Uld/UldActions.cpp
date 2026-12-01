@@ -1517,7 +1517,9 @@ bool HodirMoveSnowpackedIcicleAction::Execute(Event /*event*/)
                 if (sp->GetCastTimeRemaining() > 3000)
                     falling = true;
 
-    if (!bot->isMoving())
+    // Going in once the icicle is down must override the pending hold move: "entering snowdrift ... move refused"
+    // left bots outside and frozen (tr-20261201-012352-1: 10 "no lethal hit" deaths).
+    if (!bot->isMoving() || !falling)
         context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
 
     float x = target->GetPositionX(), y = target->GetPositionY();
