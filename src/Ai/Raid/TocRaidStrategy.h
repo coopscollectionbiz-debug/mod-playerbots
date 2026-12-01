@@ -690,46 +690,104 @@ public:
     }
 };
 
+// Frost Spheres. 12-01 trace (tp-20261201-053027-1): with a stock target of 6 there were only 0-2 grounded spheres
+// in phase 1 and 0-1 in the submerge, while all 6 flying ones were up. The sphere action and "dps assist" swapped the
+// target back and forth (as with the Faction Champions), so 3k-HP spheres rarely died. Now one designated shooter (the
+// first living ranged DPS) gets rti "cross" and the sphere gets the cross icon, so its own dps assist stays on it; back
+// to "skull" when the stock is full or nothing is in range. Core: a slot re-summons a flying sphere 4 s after its
+// sphere is down (EVENT_RESPAWN_SPHERE), grounded ones stay as patches.
+namespace TocAnub
+{
+    constexpr uint32 SPHERE_STOCK = 6;
+
+    inline Player* SphereShooter(Player* bot, PlayerbotAI* botAI)
+    {
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                    if (m->IsAlive() && m->GetMapId() == bot->GetMapId() && botAI->IsRangedDps(m))
+                        return m;
+        return nullptr;
+    }
+
+    inline Creature* SphereToShoot(Player* bot, uint32& grounded)
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, SPHERE, 80.0f);
+        grounded = 0;
+        Creature* best = nullptr;
+        for (Creature* c : l)
+            if (c->IsAlive())
+            {
+                if (c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+                    ++grounded;
+                else if (bot->GetExactDist(c) < 60.0f && (!best || bot->GetExactDist(c) < bot->GetExactDist(best)))
+                    best = c;
+            }
+        return best;
+    }
+}
+
 class TocAnubSphereTrigger : public Trigger
 {
 public:
     TocAnubSphereTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub spheres") {}
     bool IsActive() override
     {
-        if (bot->GetMapId() != 649 || !botAI->IsRangedDps(bot) || !bot->FindNearestCreature(TocAnub::ANUB, 120.0f, true))
+        if (bot->GetMapId() != 649 || bot->GetPositionZ() > 300.0f || !bot->FindNearestCreature(TocAnub::ANUB, 120.0f, true) ||
+            TocAnub::SphereShooter(bot, botAI) != bot)
+        {
+            // Bots are reused across runs: never leave the shooter on the cross icon outside this fight.
+            if (context->GetValue<std::string>("rti")->Get() == "cross")
+                context->GetValue<std::string>("rti")->Set("skull");
             return false;
-        // Every ranged DPS keeps 2 grounded spheres (the rule in the best run, Anub'arak 8% at Berserk,
-        // tr-20261130-180128-3). A single phase-1 shooter (EF438938) and a stock of 4 (BF71951F) both did worse:
-        // wipes at 61-96% across 6 runs, Impale and scarab deaths up.
-        std::list<Creature*> l;
-        bot->GetCreatureListWithEntryInGrid(l, TocAnub::SPHERE, 80.0f);
+        }
         uint32 grounded = 0;
-        bool target = false;
-        for (Creature* c : l)
-            if (c->IsAlive())
-            {
-                if (c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
-                    ++grounded;
-                else if (bot->GetExactDist(c) < 40.0f)
-                    target = true;
-            }
-        Unit* cur = botAI->GetUnit(bot->GetTarget());
-        return grounded < 2 && target && (!cur || cur->GetEntry() != TocAnub::SPHERE);
+        Creature* s = TocAnub::SphereToShoot(bot, grounded);
+        std::string const rti = context->GetValue<std::string>("rti")->Get();
+        bool const want = s && grounded < TocAnub::SPHERE_STOCK;
+        if (!want)
+        {
+            if (rti != "skull")
+                context->GetValue<std::string>("rti")->Set("skull");
+            return false;
+        }
+        Group* g = bot->GetGroup();
+        return rti != "cross" || !g || g->GetTargetIcon(RtiTargetValue::crossIndex) != s->GetGUID();
     }
 };
 
-class TocAnubSphereAction : public AttackAction
+class TocAnubSphereAction : public MovementAction
 {
 public:
-    TocAnubSphereAction(PlayerbotAI* botAI) : AttackAction(botAI, "toc anub spheres") {}
+    TocAnubSphereAction(PlayerbotAI* botAI) : MovementAction(botAI, "toc anub spheres") {}
     bool Execute(Event /*event*/) override
     {
-        std::list<Creature*> l;
-        bot->GetCreatureListWithEntryInGrid(l, TocAnub::SPHERE, 40.0f);
-        for (Creature* c : l)
-            if (c->IsAlive() && !c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
-                return Attack(c);
-        return false;
+        uint32 grounded = 0;
+        Creature* s = TocAnub::SphereToShoot(bot, grounded);
+        Group* g = bot->GetGroup();
+        if (!s || !g)
+            return false;
+        if (g->GetTargetIcon(RtiTargetValue::crossIndex) != s->GetGUID())
+            g->SetTargetIcon(RtiTargetValue::crossIndex, bot->GetGUID(), s->GetGUID());
+        context->GetValue<std::string>("rti")->Set("cross");
+        // The spheres fly well above the floor: 29-36 yd in 3D was out of shooting range and grounded patches stayed at
+        // 0-2 (tr-20261201-054201-1). Close to ~24 yd first.
+        if (bot->GetExactDist(s) > 28.0f && !bot->IsNonMeleeSpellCast(false))
+        {
+            float const a = s->GetAngle(bot);
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+            MoveTo(bot->GetMapId(), s->GetPositionX() + 18.0f * std::cos(a), s->GetPositionY() + 18.0f * std::sin(a),
+                   bot->GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
+        }
+        static uint32 lastLog = 0;
+        if (getMSTimeDiff(lastLog, getMSTime()) > 4000)
+        {
+            lastLog = getMSTime();
+            LOG_INFO("playerbots", "[ToC Anub spheres] {} shoots a sphere {:.1f}yd away ({} grounded)", bot->GetName(),
+                     bot->GetExactDist(s), grounded);
+        }
+        return true;
     }
 };
 
@@ -999,6 +1057,34 @@ public:
     }
 };
 
+// Main-tank spot. tr-20261201-062030-1: the main tank held Anub'arak where the raid lands (711,134) and all three healers
+// had NO line of sight to him at 5-13 yd (trace "noLOS"); he died at 71%. In the traces where the tank lived he stood
+// around (720-738, 115-128). Phase 1: the main tank drags Anub'arak to (738,128), out in the open chamber.
+class TocAnubTankSpotTrigger : public Trigger
+{
+public:
+    TocAnubTankSpotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub tank spot") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649 || bot->GetPositionZ() > 300.0f || !PlayerbotAI::IsMainTank(bot) || TocAnub::Submerged(bot))
+            return false;
+        Creature* anub = bot->FindNearestCreature(TocAnub::ANUB, 80.0f, true);
+        return anub && anub->IsInCombat() && anub->GetVictim() == bot && bot->GetExactDist2d(738.0f, 128.0f) > 6.0f;
+    }
+};
+
+class TocAnubTankSpotAction : public MovementAction
+{
+public:
+    TocAnubTankSpotAction(PlayerbotAI* botAI) : MovementAction(botAI, "toc anub tank spot") {}
+    bool Execute(Event /*event*/) override
+    {
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        return MoveTo(bot->GetMapId(), 738.0f, 128.0f, 142.6f, false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
+    }
+};
+
 // Diagnostic only (never fires an action): every 2 s while Anub'arak fights, one line per raid with the main tank's
 // state and each healer's cast, range and LOS to the main tank, to reconstruct early tank deaths (11-30 overnight).
 class TocAnubTraceTrigger : public Trigger
@@ -1050,7 +1136,15 @@ public:
                         else if (t->GetEntry() == TocAnub::SPHERE) ++onF;
                         else ++onO;
                     }
-        std::string dps = " | dps A" + std::to_string(onA) + " B" + std::to_string(onB) + " S" + std::to_string(onS) + " F" +
+        uint32 gr = 0, fl = 0;
+        {
+            std::list<Creature*> sp;
+            bot->GetCreatureListWithEntryInGrid(sp, TocAnub::SPHERE, 120.0f);
+            for (Creature* c : sp)
+                if (c->IsAlive())
+                    (c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) ? gr : fl)++;
+        }
+        std::string dps = " | spheres ground" + std::to_string(gr) + " air" + std::to_string(fl) + " | dps A" + std::to_string(onA) + " B" + std::to_string(onB) + " S" + std::to_string(onS) + " F" +
                           std::to_string(onF) + " O" + std::to_string(onO) + " -" + std::to_string(onN) + (idle.empty() ? "" : "(" + idle + " )") + " hp" +
                           std::to_string(anub->GetMaxHealth() / 1000) + "k t+" + std::to_string(getMSTimeDiff(st, now) / 1000) + "s";
         Unit* av = anub->GetVictim();
@@ -1099,6 +1193,7 @@ public:
         triggers.push_back(new TriggerNode("toc anub burrower", { NextAction("toc anub burrower", ACTION_RAID + 2) }));
         triggers.push_back(new TriggerNode("toc anub scarabs", { NextAction("toc anub scarabs", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc anub submerge", { NextAction("toc anub submerge", ACTION_RAID + 4) }));
+        triggers.push_back(new TriggerNode("toc anub tank spot", { NextAction("toc anub tank spot", ACTION_RAID + 3) }));
         triggers.push_back(new TriggerNode("toc anub trace", { NextAction("toc anub scarabs", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc floor collapse", { NextAction("toc floor collapse", ACTION_EMERGENCY + 9) }));
         triggers.push_back(
@@ -1128,6 +1223,7 @@ public:
         creators["toc anub burrower"] = &RaidTocTriggerContext::burrower;
         creators["toc anub scarabs"] = &RaidTocTriggerContext::scarabs;
         creators["toc anub submerge"] = &RaidTocTriggerContext::submerge;
+        creators["toc anub tank spot"] = &RaidTocTriggerContext::tank_spot;
         creators["toc anub trace"] = &RaidTocTriggerContext::anub_trace;
         creators["toc champions target"] = &RaidTocTriggerContext::champ_target;
         creators["toc champions peel"] = &RaidTocTriggerContext::champ_peel;
@@ -1145,6 +1241,7 @@ private:
     static Trigger* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerTrigger(ai); }
     static Trigger* scarabs(PlayerbotAI* ai) { return new TocAnubScarabTrigger(ai); }
     static Trigger* submerge(PlayerbotAI* ai) { return new TocAnubSubmergeTrigger(ai); }
+    static Trigger* tank_spot(PlayerbotAI* ai) { return new TocAnubTankSpotTrigger(ai); }
     static Trigger* anub_trace(PlayerbotAI* ai) { return new TocAnubTraceTrigger(ai); }
     static Trigger* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetTrigger(ai); }
     static Trigger* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelTrigger(ai); }
@@ -1166,6 +1263,7 @@ public:
         creators["toc anub burrower"] = &RaidTocActionContext::burrower;
         creators["toc anub scarabs"] = &RaidTocActionContext::scarabs;
         creators["toc anub submerge"] = &RaidTocActionContext::submerge;
+        creators["toc anub tank spot"] = &RaidTocActionContext::tank_spot;
         creators["toc champions target"] = &RaidTocActionContext::champ_target;
         creators["toc champions peel"] = &RaidTocActionContext::champ_peel;
     }
@@ -1182,6 +1280,7 @@ private:
     static Action* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerAction(ai); }
     static Action* scarabs(PlayerbotAI* ai) { return new TocAnubScarabAction(ai); }
     static Action* submerge(PlayerbotAI* ai) { return new TocAnubSubmergeAction(ai); }
+    static Action* tank_spot(PlayerbotAI* ai) { return new TocAnubTankSpotAction(ai); }
     static Action* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetAction(ai); }
     static Action* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelAction(ai); }
 };

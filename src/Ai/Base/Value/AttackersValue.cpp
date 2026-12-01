@@ -165,8 +165,10 @@ bool AttackersValue::IsPossibleTarget(Unit* attacker, Player* bot, float /*range
     if (attacker->IsFriendlyTo(bot))
         return false;
 
-    // Critter exception
-    if (attacker->GetCreatureType() == CREATURE_TYPE_CRITTER && !attacker->IsInCombat())
+    // Critter exception. ToC Anub'arak's Frost Spheres (34606 / 34649) are critters that never enter combat; players
+    // shoot them down for Permafrost, and with this filter the bots never could (12-01: 0-2 grounded spheres all fight).
+    if (attacker->GetCreatureType() == CREATURE_TYPE_CRITTER && !attacker->IsInCombat() &&
+        attacker->GetEntry() != 34606 && attacker->GetEntry() != 34649)
         return false;
 
     // Visibility check
