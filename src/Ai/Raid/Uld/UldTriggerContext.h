@@ -12,6 +12,7 @@
 #include "UldTriggers.h"
 #include "UldHodirHelpers.h"
 #include "UldFreyaSpread.h"
+#include "UldIronCouncil.h"
 
 class RaidUlduarTriggerContext : public NamedObjectContext<Trigger>
 {
@@ -46,6 +47,8 @@ public:
         creators["hodir biting cold"] = &RaidUlduarTriggerContext::hodir_biting_cold;
         creators["hodir free helpers"] = &RaidUlduarTriggerContext::hodir_free_helpers;
         creators["freya lasher spread"] = &RaidUlduarTriggerContext::freya_lasher_spread;
+        creators["iron fusion punch dispel"] = &RaidUlduarTriggerContext::iron_fusion_punch_dispel;
+        creators["iron tank assign"] = &RaidUlduarTriggerContext::iron_tank_assign;
         creators["hodir frozen blows tank"] = &RaidUlduarTriggerContext::hodir_frozen_blows_tank;
         creators["hodir near snowpacked icicle"] = &RaidUlduarTriggerContext::hodir_near_snowpacked_icicle;
         creators["hodir frost resistance trigger"] = &RaidUlduarTriggerContext::hodir_frost_resistance_trigger;
@@ -123,6 +126,8 @@ private:
     static Trigger* hodir_biting_cold(PlayerbotAI* ai) { return new HodirBitingColdTrigger(ai); }
     static Trigger* hodir_free_helpers(PlayerbotAI* ai) { return new HodirFreeHelpersTrigger(ai); }
     static Trigger* freya_lasher_spread(PlayerbotAI* ai) { return new FreyaLasherSpreadTrigger(ai); }
+    static Trigger* iron_fusion_punch_dispel(PlayerbotAI* ai) { return new IronFusionPunchDispelTrigger(ai); }
+    static Trigger* iron_tank_assign(PlayerbotAI* ai) { return new IronTankAssignTrigger(ai); }
     static Trigger* hodir_frozen_blows_tank(PlayerbotAI* ai) { return new HodirFrozenBlowsTankTrigger(ai); }
     static Trigger* hodir_near_snowpacked_icicle(PlayerbotAI* ai) { return new HodirNearSnowpackedIcicleTrigger(ai); }
     static Trigger* hodir_frost_resistance_trigger(PlayerbotAI* ai) { return new BossFrostResistanceTrigger(ai, "hodir"); }

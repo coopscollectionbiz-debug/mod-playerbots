@@ -64,6 +64,12 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     //
     // Iron Assembly
     triggers.push_back(new TriggerNode(
+        "iron fusion punch dispel",
+        { NextAction("iron fusion punch dispel", ACTION_RAID + 3) }));
+    triggers.push_back(new TriggerNode(
+        "iron tank assign",
+        { NextAction("iron tank assign", ACTION_RAID + 2) }));
+    triggers.push_back(new TriggerNode(
         "iron assembly kill order trigger",
         { NextAction("iron assembly kill order action", ACTION_RAID + 1) }));
     //
