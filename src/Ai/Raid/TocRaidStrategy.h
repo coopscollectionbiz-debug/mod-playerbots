@@ -806,7 +806,9 @@ namespace TocAnub
         bot->GetCreatureListWithEntryInGrid(l, 34606, 60.0f);
         Creature* best = nullptr;
         for (Creature* c : l)
-            if (c->IsAlive() && c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && (!anub || c->GetExactDist2d(anub) >= 10.0f) &&
+            // 20 yd (was 10): at 10 the main tank's AoE threat pulled them back despite taunts (tp-20261201-074745-1:
+            // 8 taunts, Expose Weakness still on the main tank).
+            if (c->IsAlive() && c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && (!anub || c->GetExactDist2d(anub) >= 20.0f) &&
                 (!best || bot->GetExactDist2d(c) < bot->GetExactDist2d(best)))
                 best = c;
         return best;
@@ -836,6 +838,12 @@ namespace TocAnub
             // and 0-2 on Anub'arak for most of the fight.
             if (!at && !HasPermafrost(c))
                 continue;
+            // Phase 3 (<31%): burn Anub'arak; Leeching Swarm heals him while DPS sat on a burrower (tr-20261201-072800-6:
+            // 31% -> 33%, then Berserk at 25%).
+            if (!at)
+                if (Creature* anub = bot->FindNearestCreature(34564, 120.0f, true))
+                    if (anub->GetHealthPct() < 31.0f)
+                        continue;
             if (!best)
             {
                 best = c;
@@ -1085,6 +1093,111 @@ public:
     }
 };
 
+// Phase 3 (Warcraft Wiki, Anub'arak tactics): Leeching Swarm drains 10% of each player's CURRENT health per second
+// (10N) and heals Anub'arak, so keep non-tanks low (~50%) and the tanks topped; Bloodlust here. Bots healed everyone to
+// full: Anub'arak went 31% -> 33% and hit Berserk at 25% (tr-20261201-072800-6). Below 30%, healers heal the tanks
+// (< 85%) and non-tanks only under 40%, and otherwise hold; shamans use Bloodlust / Heroism.
+namespace TocAnub
+{
+    inline Creature* Phase3(Player* bot)
+    {
+        Creature* a = bot->FindNearestCreature(ANUB, 120.0f, true);
+        return a && a->IsInCombat() && a->GetHealthPct() < 30.0f && !a->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) ? a : nullptr;
+    }
+
+    constexpr char const* HEALS[] = { "flash of light", "holy light", "holy shock", "flash heal", "greater heal",
+                                      "penance", "renew", "nourish", "regrowth", "rejuvenation", "healing touch",
+                                      "riptide", "lesser healing wave", "healing wave" };
+
+    inline Player* LeechHealTarget(Player* bot)
+    {
+        Player* best = nullptr;
+        float bestPct = 101.0f;
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                {
+                    if (!m->IsAlive() || m->GetMapId() != bot->GetMapId() || bot->GetExactDist(m) > 40.0f)
+                        continue;
+                    float const pct = m->GetHealthPct();
+                    float const limit = PlayerbotAI::IsTank(m) ? 85.0f : 40.0f;
+                    // Tanks first: compare tanks against a 50-point bonus.
+                    float const score = PlayerbotAI::IsTank(m) ? pct - 50.0f : pct;
+                    if (pct < limit && score < bestPct)
+                    {
+                        best = m;
+                        bestPct = score;
+                    }
+                }
+        return best;
+    }
+}
+
+class TocAnubLeechHealTrigger : public Trigger
+{
+public:
+    TocAnubLeechHealTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub leech heal") {}
+    bool IsActive() override
+    {
+        return bot->GetMapId() == 649 && botAI->IsHeal(bot) && bot->IsAlive() && TocAnub::Phase3(bot) != nullptr;
+    }
+};
+
+class TocAnubLeechHealAction : public Action
+{
+public:
+    TocAnubLeechHealAction(PlayerbotAI* botAI) : Action(botAI, "toc anub leech heal") {}
+    bool Execute(Event /*event*/) override
+    {
+        Player* t = TocAnub::LeechHealTarget(bot);
+        if (!t)
+            return true;  // hold: topping non-tanks up feeds Leeching Swarm
+        if (bot->IsNonMeleeSpellCast(false))
+            return true;
+        for (char const* h : TocAnub::HEALS)
+            if (botAI->CanCastSpell(h, t) && botAI->CastSpell(h, t))
+            {
+                static uint32 lastLog = 0;
+                if (getMSTimeDiff(lastLog, getMSTime()) > 3000)
+                {
+                    lastLog = getMSTime();
+                    LOG_INFO("playerbots", "[ToC Anub leech] {} {} on {} ({}%{})", bot->GetName(), h, t->GetName(),
+                             uint32(t->GetHealthPct()), PlayerbotAI::IsTank(t) ? ", tank" : "");
+                }
+                return true;
+            }
+        return true;
+    }
+};
+
+class TocAnubLustTrigger : public Trigger
+{
+public:
+    TocAnubLustTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub lust") {}
+    bool IsActive() override
+    {
+        if (bot->getClass() != CLASS_SHAMAN || !TocAnub::Phase3(bot))
+            return false;
+        return botAI->CanCastSpell("bloodlust", bot) || botAI->CanCastSpell("heroism", bot);
+    }
+};
+
+class TocAnubLustAction : public Action
+{
+public:
+    TocAnubLustAction(PlayerbotAI* botAI) : Action(botAI, "toc anub lust") {}
+    bool Execute(Event /*event*/) override
+    {
+        for (char const* s : { "bloodlust", "heroism" })
+            if (botAI->CanCastSpell(s, bot) && botAI->CastSpell(s, bot))
+            {
+                LOG_INFO("playerbots", "[ToC Anub leech] {} casts {} in phase 3", bot->GetName(), s);
+                return true;
+            }
+        return false;
+    }
+};
+
 // Diagnostic only (never fires an action): every 2 s while Anub'arak fights, one line per raid with the main tank's
 // state and each healer's cast, range and LOS to the main tank, to reconstruct early tank deaths (11-30 overnight).
 class TocAnubTraceTrigger : public Trigger
@@ -1194,6 +1307,8 @@ public:
         triggers.push_back(new TriggerNode("toc anub scarabs", { NextAction("toc anub scarabs", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc anub submerge", { NextAction("toc anub submerge", ACTION_RAID + 4) }));
         triggers.push_back(new TriggerNode("toc anub tank spot", { NextAction("toc anub tank spot", ACTION_RAID + 3) }));
+        triggers.push_back(new TriggerNode("toc anub leech heal", { NextAction("toc anub leech heal", ACTION_EMERGENCY + 1) }));
+        triggers.push_back(new TriggerNode("toc anub lust", { NextAction("toc anub lust", ACTION_EMERGENCY + 1) }));
         triggers.push_back(new TriggerNode("toc anub trace", { NextAction("toc anub scarabs", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc floor collapse", { NextAction("toc floor collapse", ACTION_EMERGENCY + 9) }));
         triggers.push_back(
@@ -1224,6 +1339,8 @@ public:
         creators["toc anub scarabs"] = &RaidTocTriggerContext::scarabs;
         creators["toc anub submerge"] = &RaidTocTriggerContext::submerge;
         creators["toc anub tank spot"] = &RaidTocTriggerContext::tank_spot;
+        creators["toc anub leech heal"] = &RaidTocTriggerContext::leech_heal;
+        creators["toc anub lust"] = &RaidTocTriggerContext::lust;
         creators["toc anub trace"] = &RaidTocTriggerContext::anub_trace;
         creators["toc champions target"] = &RaidTocTriggerContext::champ_target;
         creators["toc champions peel"] = &RaidTocTriggerContext::champ_peel;
@@ -1242,6 +1359,8 @@ private:
     static Trigger* scarabs(PlayerbotAI* ai) { return new TocAnubScarabTrigger(ai); }
     static Trigger* submerge(PlayerbotAI* ai) { return new TocAnubSubmergeTrigger(ai); }
     static Trigger* tank_spot(PlayerbotAI* ai) { return new TocAnubTankSpotTrigger(ai); }
+    static Trigger* leech_heal(PlayerbotAI* ai) { return new TocAnubLeechHealTrigger(ai); }
+    static Trigger* lust(PlayerbotAI* ai) { return new TocAnubLustTrigger(ai); }
     static Trigger* anub_trace(PlayerbotAI* ai) { return new TocAnubTraceTrigger(ai); }
     static Trigger* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetTrigger(ai); }
     static Trigger* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelTrigger(ai); }
@@ -1264,6 +1383,8 @@ public:
         creators["toc anub scarabs"] = &RaidTocActionContext::scarabs;
         creators["toc anub submerge"] = &RaidTocActionContext::submerge;
         creators["toc anub tank spot"] = &RaidTocActionContext::tank_spot;
+        creators["toc anub leech heal"] = &RaidTocActionContext::leech_heal;
+        creators["toc anub lust"] = &RaidTocActionContext::lust;
         creators["toc champions target"] = &RaidTocActionContext::champ_target;
         creators["toc champions peel"] = &RaidTocActionContext::champ_peel;
     }
@@ -1281,6 +1402,8 @@ private:
     static Action* scarabs(PlayerbotAI* ai) { return new TocAnubScarabAction(ai); }
     static Action* submerge(PlayerbotAI* ai) { return new TocAnubSubmergeAction(ai); }
     static Action* tank_spot(PlayerbotAI* ai) { return new TocAnubTankSpotAction(ai); }
+    static Action* leech_heal(PlayerbotAI* ai) { return new TocAnubLeechHealAction(ai); }
+    static Action* lust(PlayerbotAI* ai) { return new TocAnubLustAction(ai); }
     static Action* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetAction(ai); }
     static Action* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelAction(ai); }
 };
