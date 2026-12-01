@@ -816,6 +816,43 @@ public:
     }
 };
 
+// M'uru Darkness (45996): a 15 yd persistent area on M'uru every 45 s (Spell.dbc radius 15; boss_muru.cpp
+// SPELL_DARKNESS_PERIODIC), ~3k/s and unhealable (Warcraft Wiki). 5-8 Darkness deaths in every 12-01 M'uru wipe.
+// While he casts it or the area is up, anyone within 17 yd steps out to 19 yd.
+class MuruDarknessTrigger : public Trigger
+{
+public:
+    MuruDarknessTrigger(PlayerbotAI* botAI) : Trigger(botAI, "muru darkness") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 580)
+            return false;
+        Creature* m = bot->FindNearestCreature(25741, 40.0f, true);
+        if (!m || !m->IsInCombat() || bot->GetExactDist2d(m) > 17.0f)
+            return false;
+        return m->GetDynObject(45996) || m->FindCurrentSpellBySpellId(45996);
+    }
+};
+
+class MuruDarknessAction : public MovementAction
+{
+public:
+    MuruDarknessAction(PlayerbotAI* botAI) : MovementAction(botAI, "muru darkness") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* m = bot->FindNearestCreature(25741, 40.0f, true);
+        if (!m)
+            return false;
+        // No cast interrupt and below the fiend dispel: with both, fiend explosions rose to 21 (tp-20261201-050152-1).
+        if (bot->IsNonMeleeSpellCast(false))
+            return false;
+        context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        float const a = m->GetAngle(bot);
+        return MoveTo(bot->GetMapId(), m->GetPositionX() + 19.5f * std::cos(a), m->GetPositionY() + 19.5f * std::sin(a),
+                      bot->GetPositionZ(), false, false, false, true, MovementPriority::MOVEMENT_FORCED);
+    }
+};
+
 class MuruDarkFiendTrigger : public Trigger
 {
 public:
@@ -1084,6 +1121,7 @@ public:
         creators["felmyst vapor"] = &RaidSunwellTriggerContext::felmyst_vapor;
         creators["felmyst deep breath"] = &RaidSunwellTriggerContext::felmyst_breath;
         creators["muru dark fiend"] = &RaidSunwellTriggerContext::muru_fiend;
+        creators["muru darkness"] = &RaidSunwellTriggerContext::muru_darkness;
         creators["felmyst charmed ally"] = &RaidSunwellTriggerContext::felmyst_charm;
         creators["kj orb"] = &RaidSunwellTriggerContext::kj_orb;
         creators["kj shield"] = &RaidSunwellTriggerContext::kj_shield;
@@ -1102,6 +1140,7 @@ private:
     static Trigger* felmyst_vapor(PlayerbotAI* ai) { return new FelmystVaporTrigger(ai); }
     static Trigger* felmyst_breath(PlayerbotAI* ai) { return new FelmystDeepBreathTrigger(ai); }
     static Trigger* muru_fiend(PlayerbotAI* ai) { return new MuruDarkFiendTrigger(ai); }
+    static Trigger* muru_darkness(PlayerbotAI* ai) { return new MuruDarknessTrigger(ai); }
     static Trigger* felmyst_charm(PlayerbotAI* ai) { return new FelmystCharmedAllyTrigger(ai); }
     static Trigger* kj_orb(PlayerbotAI* ai) { return new KjOrbTrigger(ai); }
     static Trigger* kj_shield(PlayerbotAI* ai) { return new KjShieldTrigger(ai); }
@@ -1124,6 +1163,7 @@ public:
         creators["felmyst vapor"] = &RaidSunwellActionContext::felmyst_vapor;
         creators["felmyst deep breath"] = &RaidSunwellActionContext::felmyst_breath;
         creators["muru dark fiend"] = &RaidSunwellActionContext::muru_fiend;
+        creators["muru darkness"] = &RaidSunwellActionContext::muru_darkness;
         creators["felmyst charmed ally"] = &RaidSunwellActionContext::felmyst_charm;
         creators["kj orb"] = &RaidSunwellActionContext::kj_orb;
         creators["kj shield"] = &RaidSunwellActionContext::kj_shield;
@@ -1142,6 +1182,7 @@ private:
     static Action* felmyst_vapor(PlayerbotAI* ai) { return new FelmystVaporAction(ai); }
     static Action* felmyst_breath(PlayerbotAI* ai) { return new FelmystDeepBreathAction(ai); }
     static Action* muru_fiend(PlayerbotAI* ai) { return new MuruDarkFiendAction(ai); }
+    static Action* muru_darkness(PlayerbotAI* ai) { return new MuruDarknessAction(ai); }
     static Action* felmyst_charm(PlayerbotAI* ai) { return new FelmystCharmedAllyAction(ai); }
     static Action* kj_orb(PlayerbotAI* ai) { return new KjOrbAction(ai); }
     static Action* kj_shield(PlayerbotAI* ai) { return new KjShieldAction(ai); }

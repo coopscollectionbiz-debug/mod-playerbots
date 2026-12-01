@@ -41,6 +41,8 @@ public:
         triggers.push_back(new TriggerNode("felmyst vapor", { NextAction("felmyst vapor", ACTION_EMERGENCY + 5) }));
         triggers.push_back(new TriggerNode("felmyst charmed ally", { NextAction("felmyst charmed ally", ACTION_EMERGENCY + 3) }));
         triggers.push_back(new TriggerNode("muru dark fiend", { NextAction("muru dark fiend", ACTION_EMERGENCY + 4) }));
+        // "muru darkness" (step out of the 15 yd Darkness) is not registered: Darkness deaths fell 5-8 -> 0-1 but Dark
+        // Fiend explosions rose to 12-21 (tp-20261201-050152-1, -050656-1) as fiends chased the bots that left.
         triggers.push_back(new TriggerNode("kj shield", { NextAction("kj shield", ACTION_EMERGENCY + 8) }));
         triggers.push_back(new TriggerNode("kj stack on drake", { NextAction("kj stack on drake", ACTION_EMERGENCY + 7) }));
         triggers.push_back(new TriggerNode("kj orb", { NextAction("kj orb", ACTION_RAID + 5) }));
