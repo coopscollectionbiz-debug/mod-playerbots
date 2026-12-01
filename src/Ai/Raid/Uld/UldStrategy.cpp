@@ -66,9 +66,8 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode(
         "iron fusion punch dispel",
         { NextAction("iron fusion punch dispel", ACTION_RAID + 3) }));
-    triggers.push_back(new TriggerNode(
-        "iron tank assign",
-        { NextAction("iron tank assign", ACTION_RAID + 2) }));
+    // "iron tank assign" (UldIronCouncil.h) is not registered: tp-20261201-042958-1 with it was 0/3 at 39-81% vs 13-24%
+    // without it (3T/3H/4D, tp-20261201-040916-2).
     triggers.push_back(new TriggerNode(
         "iron assembly kill order trigger",
         { NextAction("iron assembly kill order action", ACTION_RAID + 1) }));
