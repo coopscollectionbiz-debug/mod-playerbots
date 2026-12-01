@@ -617,17 +617,9 @@ public:
     {
         if (bot->GetMapId() != 649 || !botAI->IsRangedDps(bot) || !bot->FindNearestCreature(TocAnub::ANUB, 120.0f, true))
             return false;
-        // One sphere shooter. The spheres respawn without limit on normal, and every ranged DPS shooting them cost the
-        // DPS check (tr-20261130-180128-3: Berserk at 8% after 10 min, 3 healers / 5 DPS).
-        if (Group* g = bot->GetGroup())
-            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
-                if (Player* m = ref->GetSource())
-                    if (m->IsAlive() && m->GetMapId() == bot->GetMapId() && botAI->IsRangedDps(m))
-                    {
-                        if (m != bot)
-                            return false;
-                        break;
-                    }
+        // Every ranged DPS keeps 2 grounded spheres (the rule in the best run, Anub'arak 8% at Berserk,
+        // tr-20261130-180128-3). A single phase-1 shooter (EF438938) and a stock of 4 (BF71951F) both did worse:
+        // wipes at 61-96% across 6 runs, Impale and scarab deaths up.
         std::list<Creature*> l;
         bot->GetCreatureListWithEntryInGrid(l, TocAnub::SPHERE, 80.0f);
         uint32 grounded = 0;
@@ -695,6 +687,10 @@ public:
             Creature* anub = bot->FindNearestCreature(TocAnub::ANUB, 60.0f, true);
             if (anub && b->GetVictim() == bot && bot->GetExactDist2d(anub) < 12.0f)
                 return true;
+            if (b->GetVictim() && b->GetVictim() != bot)
+                for (char const* t : { "growl", "taunt", "dark command", "hand of reckoning", "righteous defense" })
+                    if (botAI->CanCastSpell(t, b))
+                        return true;
         }
         Unit* cur = botAI->GetUnit(bot->GetTarget());
         return !cur || cur->GetEntry() != TocAnub::BURROWER;
@@ -720,6 +716,16 @@ public:
                 return MoveAway(anub, 18.0f, true);
             }
         }
+        // The main tank still died with Expose Weakness x3 (tr-20261130-185949-1): attacking alone did not pull the
+        // burrower. The assist tank taunts one that is on someone else.
+        if (PlayerbotAI::IsAssistTank(bot) && b->GetVictim() && b->GetVictim() != bot)
+            for (char const* t : { "growl", "taunt", "dark command", "hand of reckoning", "righteous defense" })
+                if (botAI->CanCastSpell(t, b) && botAI->CastSpell(t, b))
+                {
+                    LOG_INFO("playerbots", "[ToC Anub burrower] {} taunts burrower off {} ({})", bot->GetName(),
+                             b->GetVictim()->GetName(), t);
+                    return true;
+                }
         Unit* cur = botAI->GetUnit(bot->GetTarget());
         if (cur == b)
             return false;
@@ -735,6 +741,55 @@ public:
     }
 };
 
+// Swarm Scarabs (34605) come up during the submerge, pick random targets and stack Acid-Drenched Mandibles: 11 of 20
+// deaths in tr-20261130-183541-1 (tanks and healers at 14-45k from 2-3 stacks). Everyone but the main tank and the
+// healers kills the scarabs that are on a player, nearest first.
+namespace TocAnub
+{
+    constexpr uint32 SCARAB = 34605;
+    inline Creature* Scarab(Player* bot, float range)
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, SCARAB, range);
+        Creature* best = nullptr;
+        for (Creature* c : l)
+        {
+            if (!c->IsAlive() || c->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) || !c->IsInCombat() || !c->GetVictim() ||
+                !c->GetVictim()->IsPlayer())
+                continue;
+            if (!best || bot->GetExactDist2d(c) < bot->GetExactDist2d(best))
+                best = c;
+        }
+        return best;
+    }
+}
+
+class TocAnubScarabTrigger : public Trigger
+{
+public:
+    TocAnubScarabTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub scarabs") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649 || bot->GetPositionZ() > 300.0f || botAI->IsHeal(bot) || PlayerbotAI::IsMainTank(bot))
+            return false;
+        if (!TocAnub::Scarab(bot, 30.0f))
+            return false;
+        Unit* cur = botAI->GetUnit(bot->GetTarget());
+        return !cur || (cur->GetEntry() != TocAnub::SCARAB && cur->GetEntry() != TocAnub::BURROWER);
+    }
+};
+
+class TocAnubScarabAction : public AttackAction
+{
+public:
+    TocAnubScarabAction(PlayerbotAI* botAI) : AttackAction(botAI, "toc anub scarabs") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* c = TocAnub::Scarab(bot, 30.0f);
+        return c && Attack(c);
+    }
+};
+
 class RaidTocStrategy : public Strategy
 {
 public:
@@ -746,6 +801,7 @@ public:
         triggers.push_back(new TriggerNode("toc anub spikes", { NextAction("toc anub spikes", ACTION_EMERGENCY + 5) }));
         triggers.push_back(new TriggerNode("toc anub spheres", { NextAction("toc anub spheres", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc anub burrower", { NextAction("toc anub burrower", ACTION_RAID + 2) }));
+        triggers.push_back(new TriggerNode("toc anub scarabs", { NextAction("toc anub scarabs", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc floor collapse", { NextAction("toc floor collapse", ACTION_EMERGENCY + 9) }));
         triggers.push_back(
             new TriggerNode("toc valkyr essence", { NextAction("toc valkyr essence", ACTION_EMERGENCY + 3) }));
@@ -770,6 +826,7 @@ public:
         creators["toc anub spikes"] = &RaidTocTriggerContext::spikes;
         creators["toc anub spheres"] = &RaidTocTriggerContext::spheres;
         creators["toc anub burrower"] = &RaidTocTriggerContext::burrower;
+        creators["toc anub scarabs"] = &RaidTocTriggerContext::scarabs;
         creators["toc champions target"] = &RaidTocTriggerContext::champ_target;
         creators["toc champions peel"] = &RaidTocTriggerContext::champ_peel;
     }
@@ -783,6 +840,7 @@ private:
     static Trigger* spikes(PlayerbotAI* ai) { return new TocAnubSpikeTrigger(ai); }
     static Trigger* spheres(PlayerbotAI* ai) { return new TocAnubSphereTrigger(ai); }
     static Trigger* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerTrigger(ai); }
+    static Trigger* scarabs(PlayerbotAI* ai) { return new TocAnubScarabTrigger(ai); }
     static Trigger* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetTrigger(ai); }
     static Trigger* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelTrigger(ai); }
 };
@@ -800,6 +858,7 @@ public:
         creators["toc anub spikes"] = &RaidTocActionContext::spikes;
         creators["toc anub spheres"] = &RaidTocActionContext::spheres;
         creators["toc anub burrower"] = &RaidTocActionContext::burrower;
+        creators["toc anub scarabs"] = &RaidTocActionContext::scarabs;
         creators["toc champions target"] = &RaidTocActionContext::champ_target;
         creators["toc champions peel"] = &RaidTocActionContext::champ_peel;
     }
@@ -813,6 +872,7 @@ private:
     static Action* spikes(PlayerbotAI* ai) { return new TocAnubSpikeAction(ai); }
     static Action* spheres(PlayerbotAI* ai) { return new TocAnubSphereAction(ai); }
     static Action* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerAction(ai); }
+    static Action* scarabs(PlayerbotAI* ai) { return new TocAnubScarabAction(ai); }
     static Action* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetAction(ai); }
     static Action* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelAction(ai); }
 };
