@@ -11,6 +11,7 @@
 #include "BossAuraActions.h"
 #include "NamedObjectContext.h"
 #include "UldActions.h"
+#include "UldHodirHelpers.h"
 
 class RaidUlduarActionContext : public NamedObjectContext<Action>
 {
@@ -43,6 +44,7 @@ public:
         creators["auriaya fall from floor action"] = &RaidUlduarActionContext::auriaya_fall_from_floor_action;
         creators["hodir move snowpacked icicle"] = &RaidUlduarActionContext::hodir_move_snowpacked_icicle;
         creators["hodir biting cold jump"] = &RaidUlduarActionContext::hodir_biting_cold_jump;
+        creators["hodir free helpers"] = &RaidUlduarActionContext::hodir_free_helpers;
         creators["hodir frost resistance action"] = &RaidUlduarActionContext::hodir_frost_resistance_action;
         creators["freya move away nature bomb"] = &RaidUlduarActionContext::freya_move_away_nature_bomb;
         creators["freya fire resistance action"] = &RaidUlduarActionContext::freya_fire_resistance_action;
@@ -115,6 +117,7 @@ private:
     static Action* auriaya_fall_from_floor_action(PlayerbotAI* ai) { return new AuriayaFallFromFloorAction(ai); }
     static Action* hodir_move_snowpacked_icicle(PlayerbotAI* ai) { return new HodirMoveSnowpackedIcicleAction(ai); }
     static Action* hodir_biting_cold_jump(PlayerbotAI* ai) { return new HodirBitingColdJumpAction(ai); }
+    static Action* hodir_free_helpers(PlayerbotAI* ai) { return new HodirFreeHelpersAction(ai); }
     static Action* hodir_frost_resistance_action(PlayerbotAI* ai) { return new BossFrostResistanceAction(ai, "hodir"); }
     static Action* freya_move_away_nature_bomb(PlayerbotAI* ai) { return new FreyaMoveAwayNatureBombAction(ai); }
     static Action* freya_fire_resistance_action(PlayerbotAI* ai) { return new BossFireResistanceAction(ai, "freya"); }

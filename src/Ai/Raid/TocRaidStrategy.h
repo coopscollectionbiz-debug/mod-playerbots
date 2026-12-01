@@ -602,6 +602,31 @@ namespace TocAnub
         return best;
     }
 
+    // The spike fails only when a frost sphere is within 8 yd of the SPIKE on its periodic tick, and Impale hits 6 yd
+    // around the spike (boss_anubarak_trial.cpp HandleEffectPeriodic; Spell.dbc 65919 radius 6). A bot 3 yd beside a
+    // patch was impaled while the spike was still ~9 yd from the sphere (tr-20261130-224659-3: 10 Impale deaths with bots
+    // 2.8-3.6 yd from a sphere). Stand 2 yd past the sphere, away from the spike: the spike is then within 8 yd of the
+    // sphere before it is within 6 yd of the bot. Warcraft Wiki: "on the far side of it from the spikes".
+    inline void FarSide(Player* bot, Creature* sphere, float& x, float& y)
+    {
+        std::list<Creature*> sp;
+        bot->GetCreatureListWithEntryInGrid(sp, SPIKE, 80.0f);
+        Creature* spike = nullptr;
+        for (Creature* c : sp)
+            if (c->IsAlive())
+                spike = c;
+        float fx = spike ? spike->GetPositionX() : bot->GetPositionX(), fy = spike ? spike->GetPositionY() : bot->GetPositionY();
+        float dx = sphere->GetPositionX() - fx, dy = sphere->GetPositionY() - fy, d = std::sqrt(dx * dx + dy * dy);
+        if (d < 0.5f)
+        {
+            x = sphere->GetPositionX();
+            y = sphere->GetPositionY();
+            return;
+        }
+        x = sphere->GetPositionX() + dx / d * 2.0f;
+        y = sphere->GetPositionY() + dy / d * 2.0f;
+    }
+
     inline Creature* NearSpike(Player* bot, float range)
     {
         std::list<Creature*> l;
@@ -624,7 +649,11 @@ public:
         if (bot->HasAura(TocAnub::MARK))
         {
             Creature* sphere = TocAnub::GroundedSphere(bot, 100.0f);
-            return !sphere || bot->GetExactDist2d(sphere) > 2.5f;
+            if (!sphere)
+                return true;
+            float x, y;
+            TocAnub::FarSide(bot, sphere, x, y);
+            return bot->GetExactDist2d(x, y) > 1.5f;
         }
         return TocAnub::NearSpike(bot, 9.0f) != nullptr;
     }
@@ -650,8 +679,10 @@ public:
                     LOG_INFO("playerbots", "[ToC Anub spikes] {} marked: running to grounded sphere {:.1f}yd (spike {:.1f}yd)",
                              bot->GetName(), bot->GetExactDist2d(sphere), spike ? bot->GetExactDist2d(spike) : -1.0f);
                 }
-                return MoveTo(bot->GetMapId(), sphere->GetPositionX(), sphere->GetPositionY(), sphere->GetPositionZ(), false,
-                              false, false, true, MovementPriority::MOVEMENT_FORCED);
+                float x, y;
+                TocAnub::FarSide(bot, sphere, x, y);
+                return MoveTo(bot->GetMapId(), x, y, sphere->GetPositionZ(), false, false, false, true,
+                              MovementPriority::MOVEMENT_FORCED);
             }
             return spike && MoveAway(spike, 20.0f, true);
         }
@@ -724,6 +755,14 @@ namespace TocAnub
     }
     // The assist tank first takes a burrower that is on someone else (overnight trace tr-20261130-214638-1: with two
     // up, the nearest was on him and the other stayed on the main tank); everyone else takes the nearest.
+    inline bool HasPermafrost(Unit* u)
+    {
+        for (auto const& [id, app] : u->GetAppliedAuras())
+            if (std::strcmp(app->GetBase()->GetSpellInfo()->SpellName[0], "Permafrost") == 0)
+                return true;
+        return false;
+    }
+
     inline Creature* Burrower(Player* bot, float range)
     {
         std::list<Creature*> l;
@@ -733,6 +772,11 @@ namespace TocAnub
         for (Creature* c : l)
         {
             if (!c->IsAlive() || c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) || !c->IsInCombat())
+                continue;
+            // DPS only hit a burrower standing in Permafrost: off it, below 80% it submerges and heals
+            // (boss_anubarak_trial.cpp burrower UpdateAI). The tp-20261130-225256-1 trace had 3-5 of 5 DPS on burrowers
+            // and 0-2 on Anub'arak for most of the fight.
+            if (!at && !HasPermafrost(c))
                 continue;
             if (!best)
             {
@@ -934,7 +978,7 @@ public:
         if (!TocAnub::Submerged(bot))
             return false;
         Creature* p = TocAnub::AssignedPatch(bot);
-        return p && bot->GetExactDist2d(p) > 5.0f;
+        return p && bot->GetExactDist2d(p) > 2.5f;
     }
 };
 
@@ -949,7 +993,7 @@ public:
             return false;
         if (!bot->isMoving())
             context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
-        float const a = frand(0.0f, 2.0f * float(M_PI)), r = frand(0.0f, 3.0f);
+        float const a = frand(0.0f, 2.0f * float(M_PI)), r = frand(0.0f, 1.5f);
         return MoveTo(bot->GetMapId(), p->GetPositionX() + r * std::cos(a), p->GetPositionY() + r * std::sin(a),
                       p->GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
     }
