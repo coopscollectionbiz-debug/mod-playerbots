@@ -259,6 +259,53 @@ public:
     }
 };
 
+// Concentrated Light (34630) / Darkness (34628) orbs. Warcraft Wiki (Val'kyr Twins): touching the opposite colour does
+// 7k and the orb explodes for ~12.5k within 8 yd (Unleashed Light/Dark deaths in the 11-30 wipes); your own colour is
+// safe. A bot steps away from an opposite-colour orb within 7 yd.
+namespace TocValkyr
+{
+    // Tanks never dodge (they dragged the twins) and healers only at touch range: ~90 dodges per bot in two runs
+    // raised Dark Surge deaths from ~1 to 5-6 per wipe (tp-20261130-201634-1).
+    inline Creature* BadOrb(Player* bot)
+    {
+        if (PlayerbotAI::IsTank(bot))
+            return nullptr;
+        float const range = PlayerbotAI::IsHeal(bot) ? 3.5f : 7.0f;
+        bool const light = HasAuraNamed(bot, "Light Essence");
+        bool const dark = HasAuraNamed(bot, "Dark Essence");
+        if (!light && !dark)
+            return nullptr;
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, light ? 34628 : 34630, range);
+        for (Creature* c : l)
+            if (c->IsAlive())
+                return c;
+        return nullptr;
+    }
+}
+
+class TocValkyrOrbTrigger : public Trigger
+{
+public:
+    TocValkyrOrbTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc valkyr orb") {}
+    bool IsActive() override { return bot->GetMapId() == 649 && TocValkyr::WantedEssence(bot) && TocValkyr::BadOrb(bot); }
+};
+
+class TocValkyrOrbAction : public MovementAction
+{
+public:
+    TocValkyrOrbAction(PlayerbotAI* botAI) : MovementAction(botAI, "toc valkyr orb") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* o = TocValkyr::BadOrb(bot);
+        if (!o)
+            return false;
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        return MoveAway(o, 10.0f, true);
+    }
+};
+
 class TocValkyrTargetTrigger : public Trigger
 {
 public:
@@ -658,6 +705,20 @@ public:
 namespace TocAnub
 {
     constexpr uint32 BURROWER = 34607;
+    // Warcraft Wiki (Anub'arak tactics): burrowers must be tanked ON permafrost, or they submerge and heal to full.
+    // Hold spot = the grounded sphere nearest the bot that is at least 10 yd from Anub'arak.
+    inline Creature* BurrowerPatch(Player* bot)
+    {
+        Creature* anub = bot->FindNearestCreature(34564, 80.0f, true);
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, 34606, 60.0f);
+        Creature* best = nullptr;
+        for (Creature* c : l)
+            if (c->IsAlive() && c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && (!anub || c->GetExactDist2d(anub) >= 10.0f) &&
+                (!best || bot->GetExactDist2d(c) < bot->GetExactDist2d(best)))
+                best = c;
+        return best;
+    }
     inline Creature* Burrower(Player* bot, float range)
     {
         std::list<Creature*> l;
@@ -685,8 +746,12 @@ public:
         if (PlayerbotAI::IsAssistTank(bot))
         {
             Creature* anub = bot->FindNearestCreature(TocAnub::ANUB, 60.0f, true);
-            if (anub && b->GetVictim() == bot && bot->GetExactDist2d(anub) < 12.0f)
-                return true;
+            if (b->GetVictim() == bot)
+            {
+                Creature* patch = TocAnub::BurrowerPatch(bot);
+                if (patch ? bot->GetExactDist2d(patch) > 3.0f : (anub && bot->GetExactDist2d(anub) < 12.0f))
+                    return true;
+            }
             if (b->GetVictim() && b->GetVictim() != bot)
                 for (char const* t : { "growl", "taunt", "dark command", "hand of reckoning", "righteous defense" })
                     if (botAI->CanCastSpell(t, b))
@@ -709,7 +774,24 @@ public:
         if (PlayerbotAI::IsAssistTank(bot) && b->GetVictim() == bot)
         {
             Creature* anub = bot->FindNearestCreature(TocAnub::ANUB, 60.0f, true);
-            if (anub && bot->GetExactDist2d(anub) < 12.0f)
+            if (Creature* patch = TocAnub::BurrowerPatch(bot))
+            {
+                if (bot->GetExactDist2d(patch) > 3.0f)
+                {
+                    if (!bot->isMoving())
+                        context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+                    static uint32 lastPatchLog = 0;
+                    if (getMSTimeDiff(lastPatchLog, getMSTime()) > 3000)
+                    {
+                        lastPatchLog = getMSTime();
+                        LOG_INFO("playerbots", "[ToC Anub burrower] {} drags burrower onto permafrost {:.1f}yd", bot->GetName(),
+                                 bot->GetExactDist2d(patch));
+                    }
+                    return MoveTo(bot->GetMapId(), patch->GetPositionX(), patch->GetPositionY(), patch->GetPositionZ(), false,
+                                  false, false, true, MovementPriority::MOVEMENT_COMBAT);
+                }
+            }
+            else if (anub && bot->GetExactDist2d(anub) < 12.0f)
             {
                 if (!bot->isMoving())
                     context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
@@ -807,6 +889,7 @@ public:
             new TriggerNode("toc valkyr essence", { NextAction("toc valkyr essence", ACTION_EMERGENCY + 3) }));
         triggers.push_back(new TriggerNode("toc valkyr target", { NextAction("toc valkyr target", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc valkyr hold", { NextAction("toc valkyr hold", ACTION_RAID + 2) }));
+        triggers.push_back(new TriggerNode("toc valkyr orb", { NextAction("toc valkyr orb", ACTION_EMERGENCY + 1) }));
         triggers.push_back(
             new TriggerNode("toc champions target", { NextAction("toc champions target", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc champions peel", { NextAction("toc champions peel", ACTION_RAID + 3) }));
@@ -822,6 +905,7 @@ public:
         creators["toc valkyr essence"] = &RaidTocTriggerContext::essence;
         creators["toc valkyr target"] = &RaidTocTriggerContext::target;
         creators["toc valkyr hold"] = &RaidTocTriggerContext::hold;
+        creators["toc valkyr orb"] = &RaidTocTriggerContext::orb;
         creators["toc floor collapse"] = &RaidTocTriggerContext::floor;
         creators["toc anub spikes"] = &RaidTocTriggerContext::spikes;
         creators["toc anub spheres"] = &RaidTocTriggerContext::spheres;
@@ -836,6 +920,7 @@ private:
     static Trigger* essence(PlayerbotAI* ai) { return new TocValkyrEssenceTrigger(ai); }
     static Trigger* target(PlayerbotAI* ai) { return new TocValkyrTargetTrigger(ai); }
     static Trigger* hold(PlayerbotAI* ai) { return new TocValkyrHoldTrigger(ai); }
+    static Trigger* orb(PlayerbotAI* ai) { return new TocValkyrOrbTrigger(ai); }
     static Trigger* floor(PlayerbotAI* ai) { return new TocFloorCollapseTrigger(ai); }
     static Trigger* spikes(PlayerbotAI* ai) { return new TocAnubSpikeTrigger(ai); }
     static Trigger* spheres(PlayerbotAI* ai) { return new TocAnubSphereTrigger(ai); }
@@ -854,6 +939,7 @@ public:
         creators["toc valkyr essence"] = &RaidTocActionContext::essence;
         creators["toc valkyr target"] = &RaidTocActionContext::target;
         creators["toc valkyr hold"] = &RaidTocActionContext::hold;
+        creators["toc valkyr orb"] = &RaidTocActionContext::orb;
         creators["toc floor collapse"] = &RaidTocActionContext::floor;
         creators["toc anub spikes"] = &RaidTocActionContext::spikes;
         creators["toc anub spheres"] = &RaidTocActionContext::spheres;
@@ -868,6 +954,7 @@ private:
     static Action* essence(PlayerbotAI* ai) { return new TocValkyrEssenceAction(ai); }
     static Action* target(PlayerbotAI* ai) { return new TocValkyrTargetAction(ai); }
     static Action* hold(PlayerbotAI* ai) { return new TocValkyrHoldAction(ai); }
+    static Action* orb(PlayerbotAI* ai) { return new TocValkyrOrbAction(ai); }
     static Action* floor(PlayerbotAI* ai) { return new TocFloorCollapseAction(ai); }
     static Action* spikes(PlayerbotAI* ai) { return new TocAnubSpikeAction(ai); }
     static Action* spheres(PlayerbotAI* ai) { return new TocAnubSphereAction(ai); }
