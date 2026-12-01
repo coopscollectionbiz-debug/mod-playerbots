@@ -137,6 +137,9 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode(
         "hodir free helpers",
         { NextAction("hodir free helpers", ACTION_RAID + 0.5f) }));
+    triggers.push_back(new TriggerNode(
+        "hodir frozen blows tank",
+        { NextAction("hodir frozen blows tank", ACTION_EMERGENCY + 2) }));
 
     triggers.push_back(new TriggerNode(
         "hodir frost resistance trigger",

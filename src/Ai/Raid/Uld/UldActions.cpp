@@ -1497,12 +1497,25 @@ bool HodirMoveSnowpackedIcicleAction::Execute(Event /*event*/)
     // Timing (11-28): the packed icicle (33173) spawned on the target falls ~2 s later and its Ice Shards hit whoever
     // is already standing there; the snowdrift's safe area (62464) only exists after the fall. The icicle swaps to an
     // invisible display (11686) at 5 s. Until then wait ~7 yd out, then step in (Flash Freeze is a 9 s cast).
-    bool falling = false;
+    // 12-01: "falling" was only true once the packed icicle existed; bots that reached the target before it spawned
+    // walked in and took the Ice Shards (tr-20261201-005036-2: Ice Shards 9 + 4, Truth "0.0yd, icicle falling").
+    // Unsafe while an icicle near this target is still falling, or while none has appeared yet and Flash Freeze has
+    // more than 3 s left (the packed icicle is spell-summoned; its lifetime after landing is not in the script).
+    bool falling = false, seen = false;
     std::list<Creature*> packed;
     bot->GetCreatureListWithEntryInGrid(packed, 33173, 100.0f);
     for (Creature* c : packed)
-        if (c->IsAlive() && c->GetExactDist2d(target) < 6.0f && c->GetDisplayId() != 11686)
-            falling = true;
+        if (c->IsAlive() && c->GetExactDist2d(target) < 6.0f)
+        {
+            seen = true;
+            if (c->GetDisplayId() != 11686)
+                falling = true;
+        }
+    if (!seen)
+        if (Unit* hodir = AI_VALUE2(Unit*, "find target", "hodir"))
+            if (Spell* sp = hodir->FindCurrentSpellBySpellId(SPELL_FLASH_FREEZE))
+                if (sp->GetCastTimeRemaining() > 3000)
+                    falling = true;
 
     if (!bot->isMoving())
         context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;

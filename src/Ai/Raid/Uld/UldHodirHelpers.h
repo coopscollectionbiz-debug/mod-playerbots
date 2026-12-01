@@ -13,6 +13,7 @@
 #ifndef PLAYERBOTS_ULDHODIRHELPERS_H
 #define PLAYERBOTS_ULDHODIRHELPERS_H
 
+#include <cstring>
 #include <list>
 
 #include "AttackAction.h"
@@ -97,6 +98,59 @@ public:
                      uint32(b->GetHealthPct()));
         }
         return Attack(b);
+    }
+};
+
+// Frozen Blows (62478 / difficulty variant, 20 s): Hodir's melee gains ~31k Frost and the raid takes 4k every 2 s
+// (Warcraft Wiki). The tanks died first in every 11-30/12-01 wipe (4-5 Frozen Blows hits of 10-12k on top of melee,
+// 2 and 3 healers alike). Tanks fire one defensive cooldown while Hodir has Frozen Blows; Anti-Magic Shell and
+// Icebound Fortitude suit the Frost part.
+namespace UldHodirHelp
+{
+    inline bool FrozenBlows(Player* bot)
+    {
+        Creature* hodir = bot->FindNearestCreature(HODIR, 60.0f, true);
+        if (!hodir || !hodir->IsInCombat())
+            return false;
+        for (auto const& [id, app] : hodir->GetAppliedAuras())
+            if (std::strcmp(app->GetBase()->GetSpellInfo()->SpellName[0], "Frozen Blows") == 0)
+                return true;
+        return false;
+    }
+    constexpr char const* TANK_CDS[] = { "anti-magic shell", "icebound fortitude", "vampiric blood", "survival instincts",
+                                         "barkskin", "frenzied regeneration", "shield wall", "last stand",
+                                         "divine protection", "ardent defender" };
+}
+
+class HodirFrozenBlowsTankTrigger : public Trigger
+{
+public:
+    HodirFrozenBlowsTankTrigger(PlayerbotAI* botAI) : Trigger(botAI, "hodir frozen blows tank") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 603 || !botAI->IsTank(bot) || !UldHodirHelp::FrozenBlows(bot))
+            return false;
+        for (char const* s : UldHodirHelp::TANK_CDS)
+            if (botAI->CanCastSpell(s, bot))
+                return true;
+        return false;
+    }
+};
+
+class HodirFrozenBlowsTankAction : public Action
+{
+public:
+    HodirFrozenBlowsTankAction(PlayerbotAI* botAI) : Action(botAI, "hodir frozen blows tank") {}
+    bool Execute(Event /*event*/) override
+    {
+        for (char const* s : UldHodirHelp::TANK_CDS)
+            if (botAI->CanCastSpell(s, bot) && botAI->CastSpell(s, bot))
+            {
+                LOG_INFO("playerbots", "[Uld Hodir frozen blows] {} uses {} ({}% hp)", bot->GetName(), s,
+                         uint32(bot->GetHealthPct()));
+                return true;
+            }
+        return false;
     }
 };
 
