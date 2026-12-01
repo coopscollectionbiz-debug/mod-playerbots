@@ -11,7 +11,9 @@
 #ifndef PLAYERBOTS_TOCRAIDSTRATEGY_H
 #define PLAYERBOTS_TOCRAIDSTRATEGY_H
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 #include <cstring>
 #include <string>
 #include <list>
@@ -31,6 +33,7 @@
 #include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "NamedObjectContext.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Strategy.h"
@@ -719,15 +722,27 @@ namespace TocAnub
                 best = c;
         return best;
     }
+    // The assist tank first takes a burrower that is on someone else (overnight trace tr-20261130-214638-1: with two
+    // up, the nearest was on him and the other stayed on the main tank); everyone else takes the nearest.
     inline Creature* Burrower(Player* bot, float range)
     {
         std::list<Creature*> l;
         bot->GetCreatureListWithEntryInGrid(l, BURROWER, range);
+        bool const at = PlayerbotAI::IsAssistTank(bot);
         Creature* best = nullptr;
         for (Creature* c : l)
-            if (c->IsAlive() && !c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && c->IsInCombat() &&
-                (!best || bot->GetExactDist2d(c) < bot->GetExactDist2d(best)))
+        {
+            if (!c->IsAlive() || c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) || !c->IsInCombat())
+                continue;
+            if (!best)
+            {
                 best = c;
+                continue;
+            }
+            bool const loose = at && c->GetVictim() != bot, bestLoose = at && best->GetVictim() != bot;
+            if (loose != bestLoose ? loose : bot->GetExactDist2d(c) < bot->GetExactDist2d(best))
+                best = c;
+        }
         return best;
     }
 }
@@ -872,6 +887,161 @@ public:
     }
 };
 
+// Submerge: pre-position on permafrost. Marked bots started 20-45 yd from the nearest grounded sphere with the spike
+// already 7-15 yd behind them (tr-20261130-221919-3: 8 Impale deaths in the first submerge). Warcraft Wiki: standing
+// on permafrost (or behind it from the spikes) stops the Impale. While Anub'arak is submerged every non-tank waits
+// within 4 yd of a grounded sphere, the raid split across the patches by group order.
+namespace TocAnub
+{
+    inline bool Submerged(Player* bot)
+    {
+        Creature* anub = bot->FindNearestCreature(ANUB, 150.0f, true);
+        return anub && (anub->HasAura(65981) || anub->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE));
+    }
+
+    inline Creature* AssignedPatch(Player* bot)
+    {
+        std::list<Creature*> l;
+        bot->GetCreatureListWithEntryInGrid(l, SPHERE, 100.0f);
+        std::vector<Creature*> patches;
+        for (Creature* c : l)
+            if (c->IsAlive() && c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+                patches.push_back(c);
+        if (patches.empty())
+            return nullptr;
+        std::sort(patches.begin(), patches.end(), [](Creature* a, Creature* b) { return a->GetGUID() < b->GetGUID(); });
+        uint32 idx = 0, n = 0;
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                {
+                    if (m == bot)
+                        idx = n;
+                    ++n;
+                }
+        return patches[idx % patches.size()];
+    }
+}
+
+class TocAnubSubmergeTrigger : public Trigger
+{
+public:
+    TocAnubSubmergeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub submerge") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649 || bot->GetPositionZ() > 300.0f || PlayerbotAI::IsTank(bot) || bot->HasAura(TocAnub::MARK))
+            return false;
+        if (!TocAnub::Submerged(bot))
+            return false;
+        Creature* p = TocAnub::AssignedPatch(bot);
+        return p && bot->GetExactDist2d(p) > 5.0f;
+    }
+};
+
+class TocAnubSubmergeAction : public MovementAction
+{
+public:
+    TocAnubSubmergeAction(PlayerbotAI* botAI) : MovementAction(botAI, "toc anub submerge") {}
+    bool Execute(Event /*event*/) override
+    {
+        Creature* p = TocAnub::AssignedPatch(bot);
+        if (!p)
+            return false;
+        if (!bot->isMoving())
+            context->GetValue<LastMovement&>("last movement")->Get().lastdelayTime = 0;
+        float const a = frand(0.0f, 2.0f * float(M_PI)), r = frand(0.0f, 3.0f);
+        return MoveTo(bot->GetMapId(), p->GetPositionX() + r * std::cos(a), p->GetPositionY() + r * std::sin(a),
+                      p->GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
+    }
+};
+
+// Diagnostic only (never fires an action): every 2 s while Anub'arak fights, one line per raid with the main tank's
+// state and each healer's cast, range and LOS to the main tank, to reconstruct early tank deaths (11-30 overnight).
+class TocAnubTraceTrigger : public Trigger
+{
+public:
+    TocAnubTraceTrigger(PlayerbotAI* botAI) : Trigger(botAI, "toc anub trace") {}
+    bool IsActive() override
+    {
+        if (bot->GetMapId() != 649 || bot->GetPositionZ() > 300.0f || !PlayerbotAI::IsMainTank(bot))
+            return false;
+        Creature* anub = bot->FindNearestCreature(TocAnub::ANUB, 120.0f, true);
+        if (!anub || !anub->IsInCombat())
+            return false;
+        static std::map<uint32, uint32> last;
+        uint32& l = last[bot->GetInstanceId()];
+        uint32 const now = getMSTime();
+        if (getMSTimeDiff(l, now) < 2000)
+            return false;
+        l = now;
+        uint32 mand = 0, ew = 0;
+        for (auto const& [id, app] : bot->GetAppliedAuras())
+        {
+            char const* n = app->GetBase()->GetSpellInfo()->SpellName[0];
+            if (std::strstr(n, "Acid-Drenched"))
+                mand = app->GetBase()->GetStackAmount();
+            else if (std::strstr(n, "Expose Weakness"))
+                ew = app->GetBase()->GetStackAmount();
+        }
+        static std::map<uint32, uint32> start;
+        uint32& st = start[anub->GetGUID().GetCounter()];
+        if (!st)
+            st = now;
+        // What the DPS are on: Anub'arak / burrower / scarab / sphere / other / nothing.
+        uint32 onA = 0, onB = 0, onS = 0, onF = 0, onO = 0, onN = 0;
+        std::string idle;
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                    if (m->IsAlive() && !PlayerbotAI::IsHeal(m) && !PlayerbotAI::IsTank(m))
+                    {
+                        // Selected target: casters have no melee victim while casting.
+                        Unit* t = m->GetVictim();
+                        if (!t)
+                            t = ObjectAccessor::GetUnit(*m, m->GetTarget());
+                        if (!t) { ++onN; idle += " " + m->GetName(); }
+                        else if (t->GetEntry() == TocAnub::ANUB) ++onA;
+                        else if (t->GetEntry() == TocAnub::BURROWER) ++onB;
+                        else if (t->GetEntry() == TocAnub::SCARAB) ++onS;
+                        else if (t->GetEntry() == TocAnub::SPHERE) ++onF;
+                        else ++onO;
+                    }
+        std::string dps = " | dps A" + std::to_string(onA) + " B" + std::to_string(onB) + " S" + std::to_string(onS) + " F" +
+                          std::to_string(onF) + " O" + std::to_string(onO) + " -" + std::to_string(onN) + (idle.empty() ? "" : "(" + idle + " )") + " hp" +
+                          std::to_string(anub->GetMaxHealth() / 1000) + "k t+" + std::to_string(getMSTimeDiff(st, now) / 1000) + "s";
+        Unit* av = anub->GetVictim();
+        std::string heals;
+        if (Group* g = bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                    if (PlayerbotAI::IsHeal(m))
+                    {
+                        std::string cast = "-";
+                        if (Spell* sp = m->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                        {
+                            Unit* t = sp->m_targets.GetUnitTarget();
+                            cast = std::string(sp->GetSpellInfo()->SpellName[0]) + ">" + (t ? t->GetName() : "?");
+                        }
+                        heals += " | " + m->GetName() + (m->IsAlive() ? "" : "(dead)") + " " +
+                                 std::to_string(uint32(m->GetExactDist(bot))) + "yd" + (m->IsWithinLOSInMap(bot) ? "" : "(noLOS)") +
+                                 " mana" + std::to_string(m->GetMaxPower(POWER_MANA) ? m->GetPower(POWER_MANA) * 100 / m->GetMaxPower(POWER_MANA) : 0) +
+                                 " " + cast;
+                    }
+        std::string adds;
+        std::list<Creature*> l2;
+        bot->GetCreatureListWithEntryInGrid(l2, TocAnub::BURROWER, 80.0f);
+        for (Creature* c : l2)
+            if (c->IsAlive())
+                adds += " burrower" + std::to_string(uint32(c->GetHealthPct())) + "%>" + (c->GetVictim() ? c->GetVictim()->GetName() : "-") +
+                        (c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) ? "(under)" : "");
+        LOG_INFO("playerbots", "[ToC Anub trace] t={} anub {}%{} victim {} | MT {} {}% {}yd from anub at {:.0f},{:.0f} EW{} mand{}{}{}",
+                 now, uint32(anub->GetHealthPct()), anub->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) ? "(sub)" : "",
+                 av ? av->GetName() : "-", bot->GetName(), uint32(bot->GetHealthPct()), uint32(bot->GetExactDist(anub)),
+                 bot->GetPositionX(), bot->GetPositionY(), ew, mand, adds, dps + heals);
+        return false;
+    }
+};
+
 class RaidTocStrategy : public Strategy
 {
 public:
@@ -884,6 +1054,8 @@ public:
         triggers.push_back(new TriggerNode("toc anub spheres", { NextAction("toc anub spheres", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc anub burrower", { NextAction("toc anub burrower", ACTION_RAID + 2) }));
         triggers.push_back(new TriggerNode("toc anub scarabs", { NextAction("toc anub scarabs", ACTION_RAID + 1) }));
+        triggers.push_back(new TriggerNode("toc anub submerge", { NextAction("toc anub submerge", ACTION_RAID + 4) }));
+        triggers.push_back(new TriggerNode("toc anub trace", { NextAction("toc anub scarabs", ACTION_RAID + 1) }));
         triggers.push_back(new TriggerNode("toc floor collapse", { NextAction("toc floor collapse", ACTION_EMERGENCY + 9) }));
         triggers.push_back(
             new TriggerNode("toc valkyr essence", { NextAction("toc valkyr essence", ACTION_EMERGENCY + 3) }));
@@ -911,6 +1083,8 @@ public:
         creators["toc anub spheres"] = &RaidTocTriggerContext::spheres;
         creators["toc anub burrower"] = &RaidTocTriggerContext::burrower;
         creators["toc anub scarabs"] = &RaidTocTriggerContext::scarabs;
+        creators["toc anub submerge"] = &RaidTocTriggerContext::submerge;
+        creators["toc anub trace"] = &RaidTocTriggerContext::anub_trace;
         creators["toc champions target"] = &RaidTocTriggerContext::champ_target;
         creators["toc champions peel"] = &RaidTocTriggerContext::champ_peel;
     }
@@ -926,6 +1100,8 @@ private:
     static Trigger* spheres(PlayerbotAI* ai) { return new TocAnubSphereTrigger(ai); }
     static Trigger* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerTrigger(ai); }
     static Trigger* scarabs(PlayerbotAI* ai) { return new TocAnubScarabTrigger(ai); }
+    static Trigger* submerge(PlayerbotAI* ai) { return new TocAnubSubmergeTrigger(ai); }
+    static Trigger* anub_trace(PlayerbotAI* ai) { return new TocAnubTraceTrigger(ai); }
     static Trigger* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetTrigger(ai); }
     static Trigger* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelTrigger(ai); }
 };
@@ -945,6 +1121,7 @@ public:
         creators["toc anub spheres"] = &RaidTocActionContext::spheres;
         creators["toc anub burrower"] = &RaidTocActionContext::burrower;
         creators["toc anub scarabs"] = &RaidTocActionContext::scarabs;
+        creators["toc anub submerge"] = &RaidTocActionContext::submerge;
         creators["toc champions target"] = &RaidTocActionContext::champ_target;
         creators["toc champions peel"] = &RaidTocActionContext::champ_peel;
     }
@@ -960,6 +1137,7 @@ private:
     static Action* spheres(PlayerbotAI* ai) { return new TocAnubSphereAction(ai); }
     static Action* burrower(PlayerbotAI* ai) { return new TocAnubBurrowerAction(ai); }
     static Action* scarabs(PlayerbotAI* ai) { return new TocAnubScarabAction(ai); }
+    static Action* submerge(PlayerbotAI* ai) { return new TocAnubSubmergeAction(ai); }
     static Action* champ_target(PlayerbotAI* ai) { return new TocChampionsTargetAction(ai); }
     static Action* champ_peel(PlayerbotAI* ai) { return new TocChampionsPeelAction(ai); }
 };
