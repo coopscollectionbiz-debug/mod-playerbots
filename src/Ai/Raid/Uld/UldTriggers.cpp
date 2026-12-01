@@ -737,7 +737,10 @@ bool FreyaMarkDpsTargetTrigger::IsActive()
             if (!member || !member->IsAlive())
                 continue;
 
-            if (member->GetHealth() < healthThreshold)
+            // 12-01: only a low member inside Detonate's 15 yd blocks the mark. Gating on the whole raid meant someone
+            // was always low during a lasher wave, the lashers were never skulled and the raid died to their melee
+            // (tp-20261201-021223-1 / -023146-1: Lasher melee 4-10 of 11-12 deaths, Freya 99%).
+            if (member->GetHealth() < healthThreshold && member->GetExactDist(firstDetonatingLasher) < 16.0f)
                 return false;
         }
 

@@ -149,6 +149,9 @@ void RaidUlduarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // Freya
     //
     triggers.push_back(new TriggerNode(
+        "freya lasher spread",
+        { NextAction("freya lasher spread", ACTION_RAID + 1) }));
+    triggers.push_back(new TriggerNode(
         "freya near nature bomb",
         { NextAction("freya move away nature bomb", ACTION_RAID) }));
 

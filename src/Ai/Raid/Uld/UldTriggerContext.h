@@ -11,6 +11,7 @@
 #include "NamedObjectContext.h"
 #include "UldTriggers.h"
 #include "UldHodirHelpers.h"
+#include "UldFreyaSpread.h"
 
 class RaidUlduarTriggerContext : public NamedObjectContext<Trigger>
 {
@@ -44,6 +45,7 @@ public:
         creators["auriaya fall from floor trigger"] = &RaidUlduarTriggerContext::auriaya_fall_from_floor_trigger;
         creators["hodir biting cold"] = &RaidUlduarTriggerContext::hodir_biting_cold;
         creators["hodir free helpers"] = &RaidUlduarTriggerContext::hodir_free_helpers;
+        creators["freya lasher spread"] = &RaidUlduarTriggerContext::freya_lasher_spread;
         creators["hodir frozen blows tank"] = &RaidUlduarTriggerContext::hodir_frozen_blows_tank;
         creators["hodir near snowpacked icicle"] = &RaidUlduarTriggerContext::hodir_near_snowpacked_icicle;
         creators["hodir frost resistance trigger"] = &RaidUlduarTriggerContext::hodir_frost_resistance_trigger;
@@ -120,6 +122,7 @@ private:
     static Trigger* auriaya_fall_from_floor_trigger(PlayerbotAI* ai) { return new AuriayaFallFromFloorTrigger(ai); }
     static Trigger* hodir_biting_cold(PlayerbotAI* ai) { return new HodirBitingColdTrigger(ai); }
     static Trigger* hodir_free_helpers(PlayerbotAI* ai) { return new HodirFreeHelpersTrigger(ai); }
+    static Trigger* freya_lasher_spread(PlayerbotAI* ai) { return new FreyaLasherSpreadTrigger(ai); }
     static Trigger* hodir_frozen_blows_tank(PlayerbotAI* ai) { return new HodirFrozenBlowsTankTrigger(ai); }
     static Trigger* hodir_near_snowpacked_icicle(PlayerbotAI* ai) { return new HodirNearSnowpackedIcicleTrigger(ai); }
     static Trigger* hodir_frost_resistance_trigger(PlayerbotAI* ai) { return new BossFrostResistanceTrigger(ai, "hodir"); }
